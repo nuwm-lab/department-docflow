@@ -41,7 +41,41 @@ export function plainText(doc: SourceDocument): string {
 /** Скільки символів тіла листа переглядати для пошуку номера й дати. */
 const BODY_SCAN_LIMIT = 5000;
 
+/** Шаблон процесу iDoc → тип документа кафедри (перевіряються згори донизу). */
+const IDOC_TEMPLATE_TYPES: [RegExp, string][] = [
+  [/rozporad/i, 'Розпорядження'],
+  [/nakaz/i, 'Наказ'],
+  [/_sz(?:_|$)|sluzhb/i, 'Службова записка'],
+  [/protokol/i, 'Протокол'],
+  [/_MON(?:_|$)|vhid|incoming/i, 'Вхідний лист'],
+];
+
+/** Тип документа iDoc: за шаблоном процесу, за видом документа, за правилами _config.json. */
+export function idocType(kind: string, template: string, title: string, config: DocflowConfig): string {
+  const types = config.documentTypes;
+  const byTemplate = IDOC_TEMPLATE_TYPES.find(([re]) => re.test(template))?.[1];
+  if (byTemplate && types.includes(byTemplate)) return byTemplate;
+  if (types.includes(kind)) return kind;
+  if (/^вхідний/i.test(kind) && types.includes('Вхідний лист')) return 'Вхідний лист';
+  return classify({ subject: `${kind} ${title}`, body: '', fromEmail: '' }, config.rules, types);
+}
+
 export function makeDraft(doc: SourceDocument, config: DocflowConfig): DocumentDraft {
+  if (doc.known) {
+    const k = doc.known;
+    const type = idocType(k.kind, k.template, doc.subject, config);
+    return {
+      type,
+      number: k.number,
+      documentDate: k.documentDate,
+      from: k.from,
+      forwardedBy: null,
+      summary: buildSummary(doc.subject, type),
+      // Вид документа, якщо він не збігся з типом («Наказ кадри», «Заява»); вхідні — без «Вхідний документ з …».
+      note: [k.kind !== type && !/^вхідний/i.test(k.kind) ? k.kind : '', k.note].filter(Boolean).join('; '),
+    };
+  }
+
   const body = plainText(doc);
   const subject = cleanSubject(doc.subject);
   const filenames = doc.attachments.filter((a) => !a.inline).map((a) => a.filename);

@@ -1,14 +1,14 @@
 // Збереження документа на Диск і в реєстр (п. 5.4–5.6 ТЗ).
 //
-// Порядок: вкладення й .eml з Gmail → MD5 → перевірка дублікатів → папка року →
+// Порядок: документ, оригінал (.eml з Gmail або PDF з iDoc) і вкладення → MD5 → перевірка дублікатів → папка року →
 // папка документа → файли → реєстр. Рядок у реєстр додається лише після успішного
 // завантаження всіх файлів. Якщо частина файлів не завантажилась, стан запам’ятовується
 // (chrome.storage.session), і повторна спроба використовує ту саму папку й докачує решту.
 import SparkMD5 from 'spark-md5';
 import type { DuplicateInfo, SaveProgress, SaveRequest, SaveResult } from '../shared/messages';
-import { base64UrlToBytes, parseGmailMessage } from '../sources/gmail/parse';
-import type { SourceAttachment, SourceDocument } from '../sources/types';
+import type { SourceDocument } from '../sources/types';
 import { previousAcademicYear } from '../storage/academicYear';
+import { markdownFileName } from '../storage/markdown';
 import { uniqueName, localIsoDate } from '../storage/naming';
 import { buildRow, columnLetter, COLUMNS, findDuplicate } from '../storage/registry';
 import {
@@ -20,14 +20,12 @@ import {
   SPREADSHEET_MIME,
   type DriveFile,
 } from './api/drive';
-import { getAttachmentData, getMessageFull, getRawMessage } from './api/gmail';
 import { ApiError } from './api/http';
 import { appendRow, createRegistry, readCellLink, readRegistry, setCellLink } from './api/sheets';
 import { uploadFile } from './api/upload';
+import { attachmentBytes, loadSourceDocument, originalFile, type FileToSave } from './source';
 import { ensureYearFolder, loadWorkspace, registryName, WorkspaceError, type Workspace } from './workspace';
 
-export const LETTER_FILE = 'Лист.md';
-export const EML_FILE = 'Оригінал.eml';
 /** Скільки файлів завантажувати одночасно. */
 const PARALLEL_UPLOADS = 3;
 
@@ -78,8 +76,8 @@ export async function findDuplicateInRegistries(
   return null;
 }
 
-/** Ключ дубліката: заголовок Message-ID, а якщо його немає — ID листа в Gmail. */
-export const dedupKey = (doc: SourceDocument) => doc.messageId || `gmail:${doc.sourceId}`;
+/** Ключ дубліката: Message-ID листа (без нього — ID листа в Gmail) або «idoc:70-…». */
+export const dedupKey = (doc: SourceDocument) => doc.messageId || `${doc.source}:${doc.sourceId}`;
 
 // ---------- Незавершені збереження ----------
 
@@ -138,11 +136,6 @@ async function runLimited<T>(tasks: (() => Promise<T>)[], limit: number): Promis
   return results;
 }
 
-async function attachmentBytes(email: string, doc: SourceDocument, a: SourceAttachment): Promise<Uint8Array> {
-  const data = a.data ?? (a.downloadId ? await getAttachmentData(email, doc.sourceId, a.downloadId) : '');
-  return base64UrlToBytes(data);
-}
-
 const md5Of = (bytes: Uint8Array) => SparkMD5.ArrayBuffer.hash(bytes.slice().buffer as ArrayBuffer);
 
 /** Папка документа: з незавершеного збереження (якщо ще існує) або нова з унікальною назвою. */
@@ -184,17 +177,18 @@ export async function saveDocument(req: SaveRequest): Promise<SaveResult> {
     );
   }
 
-  // 1. Лист і вкладення з Gmail.
-  progress(req, 'Завантажую лист і вкладення з Gmail…');
-  const doc = parseGmailMessage(await getMessageFull(email, req.messageId));
+  // 1. Документ, оригінал і вкладення з джерела.
+  const { source } = req;
+  progress(req, source.kind === 'idoc' ? 'Завантажую документ і додатки з iDoc…' : 'Завантажую лист і вкладення з Gmail…');
+  const doc = await loadSourceDocument(email, source, req.messageId);
   const selected = doc.attachments.filter((a) => req.attachmentIds.includes(a.id));
   if (selected.length !== req.attachmentIds.length) {
     // Ніколи не зберігаємо мовчки без частини вкладень.
-    throw new WorkspaceError('Не вдалося знайти в листі всі вибрані вкладення. Відкрийте розширення ще раз і повторіть.');
+    throw new WorkspaceError('Не вдалося знайти в документі всі вибрані вкладення. Відкрийте розширення ще раз і повторіть.');
   }
-  const [raw, ...attachmentData] = await Promise.all([
-    getRawMessage(email, doc.sourceId),
-    ...selected.map((a) => attachmentBytes(email, doc, a)),
+  const [original, ...attachmentData] = await Promise.all([
+    originalFile(email, source, doc),
+    ...selected.map((a) => attachmentBytes(email, source, doc, a)),
   ]);
   const md5 = attachmentData.map(md5Of);
 
@@ -213,10 +207,11 @@ export async function saveDocument(req: SaveRequest): Promise<SaveResult> {
   await writePending(email, req.messageId, pending);
 
   // 4. Файли (уже завантажені при попередній спробі пропускаються).
-  const taken = new Set([LETTER_FILE, EML_FILE]);
-  const files: { name: string; mimeType: string; bytes: Uint8Array }[] = [
-    { name: LETTER_FILE, mimeType: 'text/markdown', bytes: new TextEncoder().encode(req.letterMarkdown) },
-    { name: EML_FILE, mimeType: 'message/rfc822', bytes: base64UrlToBytes(raw) },
+  const mdName = markdownFileName(doc);
+  const taken = new Set([mdName, ...(original ? [original.name] : [])]);
+  const files: FileToSave[] = [
+    { name: mdName, mimeType: 'text/markdown', bytes: new TextEncoder().encode(req.letterMarkdown) },
+    ...(original ? [original] : []),
     ...selected.map((a, i) => {
       const name = uniqueFileName(a.filename, taken);
       taken.add(name);

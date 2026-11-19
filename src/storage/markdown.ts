@@ -82,7 +82,28 @@ const formatDateTime = (iso: string) =>
 const esc = (s: string) =>
   s.replace(/([\\`*[\]])/g, '\\$1').replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_');
 
+/** Документ iDoc: реквізити з полів документа, посилання на iDoc, тексти розділами. */
+function buildIdocMarkdown(doc: SourceDocument, attachmentNames: string[], note: string): string {
+  const meta = [
+    ...(doc.meta ?? []).map((m) => `- **${esc(m.label)}:** ${esc(m.value)}`),
+    doc.from.name ? `- **Від кого:** ${esc(doc.from.name)}` : null,
+    `- **Надійшов:** ${formatDateTime(doc.receivedAt)}`,
+    `- **Додатки:** ${attachmentNames.length ? esc(attachmentNames.join(', ')) : 'немає'}`,
+    note.trim() ? `- **Примітка:** ${esc(note.trim())}` : null,
+    doc.url ? `- **У iDoc:** <${doc.url}>` : null,
+  ].filter(Boolean);
+
+  const body = doc.html ? htmlToMarkdown(doc.html) : '';
+  const title = esc(doc.subject || doc.known?.kind || '(без назви)');
+  return [`# ${title}`, '', ...meta, '', '---', '', body || '_(текст документа — в Оригінал.pdf)_', ''].join('\n');
+}
+
+/** Назва .md-файлу документа. */
+export const markdownFileName = (doc: Pick<SourceDocument, 'source'>) =>
+  doc.source === 'idoc' ? 'Документ.md' : 'Лист.md';
+
 export function buildLetterMarkdown(doc: SourceDocument, attachmentNames: string[], note = ''): string {
+  if (doc.source === 'idoc') return buildIdocMarkdown(doc, attachmentNames, note);
   const meta = [
     `- **Від кого:** ${esc(formatAddress(doc.from))}`,
     doc.to.length ? `- **Кому:** ${esc(doc.to.map(formatAddress).join(', '))}` : null,

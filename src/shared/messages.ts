@@ -1,4 +1,5 @@
 // Типи повідомлень між частинами розширення (popup ↔ content script ↔ service worker).
+import type { IdocRawDocument } from '../sources/idoc/parse';
 import type { SourceDocument, ThreadMessage } from '../sources/types';
 import type { DocflowConfig } from '../storage/config';
 
@@ -54,16 +55,20 @@ export interface SaveFields {
   note: string;
 }
 
+/** Звідки документ: лист Gmail або документ iDoc у вкладці tabId. */
+export type DocumentSource = { kind: 'gmail' } | { kind: 'idoc'; tabId: number };
+
 export interface SaveRequest {
   email: string;
-  /** ID листа в Gmail. */
+  source: DocumentSource;
+  /** ID документа в джерелі: ID листа в Gmail або sID_Order в iDoc. */
   messageId: string;
   fields: SaveFields;
   /** Назва папки з форми (унікальність перевіряє service worker). */
   folderName: string;
   /** ID вкладень, які треба зберегти. */
   attachmentIds: string[];
-  /** Лист.md (будується в popup — там є DOM для Turndown). */
+  /** Лист.md / Документ.md (будується в popup — там є DOM для Turndown). */
   letterMarkdown: string;
   /** Користувач підтвердив повторне збереження дубліката. */
   confirmDuplicate: boolean;
@@ -112,7 +117,19 @@ export interface AccessReport {
 }
 
 /** Запити до content script. */
-export type ContentRequest = { type: 'GET_OPENED_MESSAGE' };
+export type ContentRequest =
+  /** Gmail: відкритий лист. */
+  | { type: 'GET_OPENED_MESSAGE' }
+  /** iDoc: чи підключився content script. Відповідь — { ok: true }. */
+  | { type: 'PING' }
+  /** iDoc: дані відкритого документа. Відповідь — IdocDocumentResponse. */
+  | { type: 'IDOC_GET_DOCUMENT' }
+  /** iDoc: вміст файлу (id — downloadId вкладення). Відповідь — IdocFileResponse. */
+  | { type: 'IDOC_GET_FILE'; id: string };
+
+export type IdocDocumentResponse = { ok: true; raw: IdocRawDocument } | { ok: false; error: string };
+/** data — вміст файлу в base64. */
+export type IdocFileResponse = { ok: true; data: string } | { ok: false; error: string };
 
 /** Запити до service worker. */
 export type BackgroundRequest =
@@ -121,7 +138,7 @@ export type BackgroundRequest =
   | { type: 'AUTH_STATUS'; email: string }
   | { type: 'SIGN_IN'; email: string }
   | { type: 'SIGN_OUT'; email: string }
-  | { type: 'PREPARE_DOCUMENT'; email: string; messageId: string }
+  | { type: 'PREPARE_DOCUMENT'; email: string; source: DocumentSource; messageId: string }
   | { type: 'SAVE_DOCUMENT'; request: SaveRequest }
   | { type: 'GET_SAVE_LOCATION'; email: string }
   | { type: 'CHECK_ACCESS'; email: string };

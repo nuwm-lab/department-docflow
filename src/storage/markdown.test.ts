@@ -75,3 +75,38 @@ describe('buildLetterMarkdown', () => {
     expect(md).toContain('_(лист без тексту)_');
   });
 });
+
+describe('buildLetterMarkdown — документ iDoc', () => {
+  const doc: SourceDocument = {
+    source: 'idoc',
+    sourceId: '70-1',
+    threadId: '',
+    messageId: 'idoc:70-1',
+    receivedAt: '2026-11-11T08:16:00.000Z',
+    from: { name: 'Навчально-методичний відділ', email: '' },
+    to: [],
+    cc: [],
+    subject: 'Про планування роботи',
+    html: '<h2>НАКАЗУЮ</h2><ol><li>Забезпечити</li></ol>',
+    text: null,
+    attachments: [],
+    url: 'https://idoc.nuwm.edu.ua/documents/sID_Order=70-1',
+    meta: [
+      { label: 'Вид документа', value: 'Наказ' },
+      { label: 'Номер наказу', value: '№ 737' },
+    ],
+  };
+
+  it('реквізити, посилання на iDoc і текст розділами', () => {
+    const md = buildLetterMarkdown(doc, ['Instrukciia.docx'], '');
+    expect(md).toContain('# Про планування роботи');
+    expect(md).toContain('- **Вид документа:** Наказ');
+    expect(md).toContain('- **Номер наказу:** № 737');
+    expect(md).toContain('- **Від кого:** Навчально-методичний відділ');
+    expect(md).toContain('- **Додатки:** Instrukciia.docx');
+    expect(md).toContain('- **У iDoc:** <https://idoc.nuwm.edu.ua/documents/sID_Order=70-1>');
+    expect(md).toContain('## НАКАЗУЮ');
+    expect(md).toMatch(/1\.\s+Забезпечити/);
+    expect(md).not.toContain('Кому');
+  });
+});

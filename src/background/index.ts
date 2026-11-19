@@ -71,7 +71,7 @@ async function handle(req: BackgroundRequest): Promise<unknown> {
       await signOut(req.email);
       return { signedIn: false, email: req.email } satisfies AuthStatus;
     case 'PREPARE_DOCUMENT':
-      return (await prepareDocument(req.email, req.messageId)) satisfies PreparedDocument;
+      return (await prepareDocument(req.email, req.source, req.messageId)) satisfies PreparedDocument;
     case 'SAVE_DOCUMENT':
       return saveWithLog(req.request);
     case 'GET_SAVE_LOCATION':

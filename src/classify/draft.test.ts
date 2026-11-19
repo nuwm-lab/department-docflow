@@ -42,3 +42,46 @@ describe('makeDraft', () => {
     expect(d.summary).toBe('Щодо акредитації');
   });
 });
+
+describe('makeDraft — документ iDoc', () => {
+  const idoc = (kind: string, template: string, subject = 'Про планування роботи'): SourceDocument => ({
+    ...base,
+    source: 'idoc',
+    messageId: 'idoc:70-1',
+    subject,
+    known: { kind, template, number: '737', documentDate: '2026-11-11', from: 'Навчально-методичний відділ', note: '' },
+  });
+
+  it('реквізити беруться з iDoc, тип — за шаблоном процесу', () => {
+    const d = makeDraft(idoc('Наказ', '_doc_template_nuwm_nakaz'), config);
+    expect(d).toEqual({
+      type: 'Наказ',
+      number: '737',
+      documentDate: '2026-11-11',
+      from: 'Навчально-методичний відділ',
+      forwardedBy: null,
+      summary: 'Про планування роботи',
+      note: '',
+    });
+  });
+
+  it('різновиди наказів — тип «Наказ», вид у примітці', () => {
+    const d = makeDraft(idoc('Наказ кадри', '_doc_template_nuwm_nakaz_kadry'), config);
+    expect(d.type).toBe('Наказ');
+    expect(d.note).toBe('Наказ кадри');
+  });
+
+  it('розпорядження, службова записка, вхідний з МОН', () => {
+    expect(makeDraft(idoc('Розпорядження', '_doc_template_nuwm_rozporadzennja'), config).type).toBe('Розпорядження');
+    expect(makeDraft(idoc('Службова записка', '_doc_template_nuwm_sz'), config).type).toBe('Службова записка');
+    const mon = makeDraft(idoc('Вхідний документ з "МОН"', '_doc_template_nuwm_MON'), config);
+    expect(mon.type).toBe('Вхідний лист');
+    expect(mon.note).toBe('');
+  });
+
+  it('невідомий вид — «Інше» з видом у примітці', () => {
+    const d = makeDraft(idoc('Заява', '_doc_template_nuwm_zayava', 'Про відпустку'), config);
+    expect(d.type).toBe('Інше');
+    expect(d.note).toBe('Заява');
+  });
+});

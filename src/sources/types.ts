@@ -1,5 +1,5 @@
 // Уніфікована модель вхідного документа: «джерело → модель → сховище».
-// Джерело Gmail (зараз) і СЕД (етап 3) перетворюють свої дані саме в цю модель,
+// Джерела Gmail і iDoc (СЕД університету, етап 3) перетворюють свої дані саме в цю модель,
 // тож збереження на Диск і реєстр від джерела не залежать.
 // Лише JSON-сумісні типи — модель передається між popup і service worker.
 
@@ -26,12 +26,33 @@ export interface SourceAttachment {
   data?: string;
 }
 
+export type SourceKind = 'gmail' | 'idoc';
+
+/** Реквізити, які джерело знає точно (iDoc), — замість евристик за темою листа. */
+export interface KnownRequisites {
+  /** Вид документа в джерелі («Наказ», «Наказ кадри», «Вхідний документ з "МОН"»). */
+  kind: string;
+  /** Шаблон процесу iDoc без версії (`_doc_template_nuwm_nakaz`). */
+  template: string;
+  number: string;
+  /** РРРР-ММ-ДД або порожньо. */
+  documentDate: string;
+  from: string;
+  note: string;
+}
+
+/** Рядок метаданих для .md: «Реєстраційний №» → «№ 737». */
+export interface MetaField {
+  label: string;
+  value: string;
+}
+
 export interface SourceDocument {
-  source: 'gmail';
-  /** ID у джерелі (Gmail API message id). */
+  source: SourceKind;
+  /** ID у джерелі (Gmail API message id; у iDoc — sID_Order, «70-481697351»). */
   sourceId: string;
   threadId: string;
-  /** Заголовок Message-ID — ключ перевірки дублікатів. */
+  /** Ключ перевірки дублікатів: заголовок Message-ID (Gmail) або «idoc:70-…». */
   messageId: string;
   /** Час надходження, ISO 8601. */
   receivedAt: string;
@@ -42,6 +63,14 @@ export interface SourceDocument {
   html: string | null;
   text: string | null;
   attachments: SourceAttachment[];
+  /** Посилання на документ у джерелі (iDoc). */
+  url?: string;
+  /** Підписаний оригінал документа (друкована форма iDoc, PDF). У Gmail оригінал — .eml. */
+  original?: SourceAttachment;
+  /** Реквізити з джерела (iDoc). */
+  known?: KnownRequisites;
+  /** Поля документа для .md (iDoc). */
+  meta?: MetaField[];
 }
 
 /** Лист ланцюжка — для вибору, якщо в ланцюжку кілька листів. */

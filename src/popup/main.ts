@@ -1,10 +1,11 @@
-// Popup: визначає відкритий лист і пошту у вкладці Gmail, входить у Google,
-// читає лист повністю й показує форму збереження з автоматично заповненими реквізитами.
+// Popup: визначає відкритий лист Gmail або документ iDoc, входить у Google,
+// читає документ повністю й показує форму збереження з автоматично заповненими реквізитами.
 import { makeDraft } from '../classify/draft';
 import {
   callBackground,
   type AuthStatus,
   type ContentRequest,
+  type DocumentSource,
   type DuplicateInfo,
   type OpenedMessageInfo,
   type PreparedDocument,
@@ -12,8 +13,9 @@ import {
   type SaveRequest,
   type SaveResult,
 } from '../shared/messages';
-import { getSettings } from '../shared/storage';
-import { buildLetterMarkdown } from '../storage/markdown';
+import { getLastEmail, getSettings } from '../shared/storage';
+import { IDOC_ORIGIN, orderFromUrl } from '../sources/idoc/parse';
+import { buildLetterMarkdown, markdownFileName } from '../storage/markdown';
 import { buildFolderName, localIsoDate } from '../storage/naming';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -40,6 +42,7 @@ const f = {
   attList: $<HTMLUListElement>('att-list'),
   attEmpty: $<HTMLParagraphElement>('att-empty'),
   mdPreview: $<HTMLDetailsElement>('md-preview'),
+  mdTitle: $<HTMLElement>('md-title'),
   mdText: $<HTMLPreElement>('md-text'),
 };
 
@@ -66,6 +69,8 @@ const progressText = $<HTMLParagraphElement>('progress-text');
 /** Поточний підготовлений документ і пошта, під якою працюємо. */
 let prepared: PreparedDocument | null = null;
 let currentEmail: string | null = null;
+/** Джерело документа у відкритій вкладці. */
+let currentSource: DocumentSource = { kind: 'gmail' };
 let saving = false;
 
 function setStatus(text: string, kind: 'hint' | 'ok' | 'error' = 'hint') {
@@ -84,15 +89,34 @@ const formatDateTime = (iso: string) =>
 
 // ---------- Вкладка Gmail ----------
 
-async function getOpenedMessage(): Promise<OpenedMessageInfo | 'not-gmail' | 'no-script'> {
+type OpenedTab =
+  | { kind: 'gmail'; info: OpenedMessageInfo }
+  | { kind: 'idoc'; tabId: number; order: string | null }
+  | { kind: 'other' }
+  | { kind: 'no-script' };
+
+async function getOpenedTab(): Promise<OpenedTab> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id || !tab.url?.startsWith('https://mail.google.com/')) return 'not-gmail';
+  if (tab?.id && tab.url?.startsWith(`${IDOC_ORIGIN}/`)) {
+    return { kind: 'idoc', tabId: tab.id, order: orderFromUrl(tab.url) };
+  }
+  if (!tab?.id || !tab.url?.startsWith('https://mail.google.com/')) return { kind: 'other' };
   try {
     const req: ContentRequest = { type: 'GET_OPENED_MESSAGE' };
-    return (await chrome.tabs.sendMessage(tab.id, req)) as OpenedMessageInfo;
+    return { kind: 'gmail', info: (await chrome.tabs.sendMessage(tab.id, req)) as OpenedMessageInfo };
   } catch {
     // Вкладку відкрили до встановлення розширення — content script ще не підключився.
-    return 'no-script';
+    return { kind: 'no-script' };
+  }
+}
+
+/** Чи підключився content script iDoc (вкладку могли відкрити до встановлення розширення). */
+async function idocScriptReady(tabId: number): Promise<boolean> {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: 'PING' });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -122,7 +146,7 @@ async function connect(email: string, messageId: string) {
   if (!status.ok) return setStatus(status.error, 'error');
 
   if (!status.data.signedIn) {
-    return offerSignIn(`Щоб працювати з листами, увійдіть у Google як ${email}.`, `Увійти як ${email}`, async () => {
+    return offerSignIn(`Щоб зберігати документи, увійдіть у Google як ${email}.`, `Увійти як ${email}`, async () => {
       const res = await callBackground<AuthStatus>({ type: 'SIGN_IN', email });
       if (!res.ok) return setStatus(res.error, 'error');
       signInBtn.hidden = true;
@@ -140,13 +164,13 @@ async function connect(email: string, messageId: string) {
 }
 
 /** Пошту на сторінці не видно — визначаємо через Google за номером акаунта з URL (/mail/u/N/). */
-async function connectByIndex(accountIndex: number, messageId: string) {
+async function connectByIndex(accountIndex: number, messageId: string, text?: string) {
   setStatus('Перевіряю вхід у Google…');
   const res = await callBackground<AuthStatus>({ type: 'RESOLVE_ACCOUNT', accountIndex, interactive: false });
   if (!res.ok) return setStatus(res.error, 'error');
   if (res.data.signedIn) return connect(res.data.email, messageId);
 
-  offerSignIn('Щоб працювати з листами, увійдіть у Google під поштою, відкритою у цій вкладці.', 'Увійти в Google', async () => {
+  offerSignIn(text ?? 'Щоб працювати з листами, увійдіть у Google під поштою, відкритою у цій вкладці.', 'Увійти в Google', async () => {
     const signed = await callBackground<AuthStatus>({ type: 'RESOLVE_ACCOUNT', accountIndex, interactive: true });
     if (!signed.ok) return setStatus(signed.error, 'error');
     signInBtn.hidden = true;
@@ -157,11 +181,16 @@ async function connectByIndex(accountIndex: number, messageId: string) {
 // ---------- Форма збереження ----------
 
 async function loadDocument(email: string, messageId: string) {
-  setStatus('Читаю лист…');
+  setStatus(currentSource.kind === 'idoc' ? 'Читаю документ з iDoc…' : 'Читаю лист…');
   form.hidden = true;
   dup.box.hidden = true;
   result.box.hidden = true;
-  const res = await callBackground<PreparedDocument>({ type: 'PREPARE_DOCUMENT', email, messageId });
+  const res = await callBackground<PreparedDocument>({
+    type: 'PREPARE_DOCUMENT',
+    email,
+    source: currentSource,
+    messageId,
+  });
   if (!res.ok) return setStatus(res.error, 'error');
   prepared = res.data;
   currentEmail = email;
@@ -214,6 +243,7 @@ function renderForm(email: string, p: PreparedDocument) {
     }),
   );
   f.attEmpty.hidden = doc.attachments.length > 0;
+  f.mdTitle.textContent = `${markdownFileName(doc)} — попередній перегляд`;
 
   updateFolderName();
   if (f.mdPreview.open) updateMarkdownPreview();
@@ -267,6 +297,7 @@ function buildRequest(): SaveRequest | null {
   );
   return {
     email: currentEmail,
+    source: currentSource,
     messageId: doc.sourceId,
     fields: {
       type: f.type.value,
@@ -397,12 +428,28 @@ async function init() {
   const { rootFolderId } = await getSettings();
   pathEl.textContent = rootFolderId ? '…' : 'папку не налаштовано';
 
-  const result = await getOpenedMessage();
-  if (result === 'no-script') return setStatus('Оновіть вкладку Gmail (F5), щоб розширення її побачило');
-  if (result === 'not-gmail' || !result.selectedId) return setStatus('Відкрийте лист у Gmail');
+  const opened = await getOpenedTab();
+  if (opened.kind === 'idoc') return initIdoc(opened.tabId, opened.order);
+  if (opened.kind === 'no-script') return setStatus('Оновіть вкладку Gmail (F5), щоб розширення її побачило');
+  if (opened.kind === 'other' || !opened.info.selectedId) return setStatus('Відкрийте лист у Gmail або документ в iDoc');
 
-  if (result.accountEmail) await connect(result.accountEmail, result.selectedId);
-  else await connectByIndex(result.accountIndex, result.selectedId);
+  const { info } = opened;
+  if (info.accountEmail) await connect(info.accountEmail, info.selectedId!);
+  else await connectByIndex(info.accountIndex, info.selectedId!);
+}
+
+/**
+ * Документ iDoc. Google-акаунт на сторінці iDoc не видно, тож беремо той,
+ * під яким востаннє зберігали; якщо такого немає — вхід у Google з вибором акаунта.
+ */
+async function initIdoc(tabId: number, order: string | null) {
+  if (!order) return setStatus('Відкрийте документ в iDoc (сам документ, а не список)');
+  if (!(await idocScriptReady(tabId))) return setStatus('Оновіть вкладку iDoc (F5), щоб розширення її побачило');
+  currentSource = { kind: 'idoc', tabId };
+
+  const email = await getLastEmail();
+  if (email) await connect(email, order);
+  else await connectByIndex(0, order, 'Щоб зберігати документи на Диск кафедри, увійдіть у Google під університетською поштою.');
 }
 
 init().catch((err) => setStatus(`Помилка: ${String(err)}`, 'error'));
