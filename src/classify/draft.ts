@@ -4,7 +4,8 @@ import type { SourceDocument } from '../sources/types';
 import type { DocflowConfig } from '../storage/config';
 import { classify } from './classify';
 import { formatAddress } from '../sources/gmail/parse';
-import { buildSummary, cleanSubject, findDocumentDate, findNumber } from './extract';
+import { buildSummary, cleanSubject, findBodyNumber, findDocumentDate, findNumber } from './extract';
+import { localIsoDate } from '../storage/naming';
 import { findForwardedSender } from './forwarded';
 
 export interface DocumentDraft {
@@ -60,7 +61,32 @@ export function idocType(kind: string, template: string, title: string, config: 
   return classify({ subject: `${kind} ${title}`, body: '', fromEmail: '' }, config.rules, types);
 }
 
+/** Тип для веб-сторінок: «Оголошення», якщо він є в documentTypes. */
+export const WEB_TYPE = 'Оголошення';
+
+/** Веб-сторінка: тип «Оголошення», від кого — сайт, дата — публікації (інакше з тексту або сьогодні). */
+function makeWebDraft(doc: SourceDocument, config: DocflowConfig): DocumentDraft {
+  const body = plainText(doc).slice(0, BODY_SCAN_LIMIT);
+  const title = doc.subject;
+  const type = config.documentTypes.includes(WEB_TYPE)
+    ? WEB_TYPE
+    : classify({ subject: title, body, fromEmail: '' }, config.rules, config.documentTypes);
+  return {
+    type,
+    number: findNumber([title]) ?? '',
+    documentDate:
+      (doc.publishedAt ? localIsoDate(new Date(doc.publishedAt)) : null) ??
+      findDocumentDate(title, [body]) ??
+      localIsoDate(new Date(doc.receivedAt)),
+    from: doc.from.name,
+    forwardedBy: null,
+    summary: buildSummary(title, type),
+    note: '',
+  };
+}
+
 export function makeDraft(doc: SourceDocument, config: DocflowConfig): DocumentDraft {
+  if (doc.source === 'web') return makeWebDraft(doc, config);
   if (doc.known) {
     const k = doc.known;
     const type = idocType(k.kind, k.template, doc.subject, config);
@@ -88,10 +114,14 @@ export function makeDraft(doc: SourceDocument, config: DocflowConfig): DocumentD
 
   const type = classify({ subject, body, fromEmail }, config.rules, config.documentTypes);
 
+  // Лист без вкладень сам є документом: якщо дати в ньому не знайдено — дата листа.
+  // З вкладеннями дата листа може не збігатися з датою документа — тоді лишаємо порожнім.
+  const letterDate = filenames.length === 0 ? localIsoDate(new Date(doc.receivedAt)) : null;
+
   return {
     type,
-    number: findNumber([subject, ...filenames, bodyHead]) ?? '',
-    documentDate: findDocumentDate(subject, [...filenames, bodyHead]) ?? '',
+    number: findNumber([subject, ...filenames]) ?? findBodyNumber(bodyHead) ?? '',
+    documentDate: findDocumentDate(subject, [...filenames, bodyHead]) ?? letterDate ?? '',
     from: sender.name || sender.email,
     forwardedBy: forwarded ? formatAddress(doc.from) : null,
     summary: buildSummary(doc.subject, type),

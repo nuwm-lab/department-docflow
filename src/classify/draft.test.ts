@@ -23,6 +23,32 @@ const base: SourceDocument = {
 };
 
 describe('makeDraft', () => {
+  it('лист-оголошення без вкладень: дата — дата листа, «№1» з тексту — не номер', () => {
+    const d = makeDraft(
+      {
+        ...base,
+        subject: 'Дебати кандидатів на посаду ректора НУВГП',
+        text: 'Запрошуємо на дебати! Обрати гідне майбутнє НУВГП – на сьогодні пріоритет №1.',
+      },
+      config,
+    );
+    expect(d.number).toBe('');
+    expect(d.documentDate).toBe('2026-11-11');
+  });
+
+  it('з вкладеннями дату листа не підставляємо', () => {
+    const d = makeDraft(
+      {
+        ...base,
+        subject: 'Матеріали',
+        text: 'Надсилаємо',
+        attachments: [{ id: 'a', filename: 'Положення.pdf', mimeType: 'application/pdf', size: 1, inline: false }],
+      } as SourceDocument,
+      config,
+    );
+    expect(d.documentDate).toBe('');
+  });
+
   it('звичайний лист — відправник із заголовка', () => {
     const d = makeDraft(base, config);
     expect(d).toMatchObject({ type: 'Наказ', number: '123-к', documentDate: '2026-11-05', from: 'Радисюк, Вікторія', forwardedBy: null });

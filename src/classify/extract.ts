@@ -26,6 +26,26 @@ export function findNumber(texts: string[]): string | null {
   return null;
 }
 
+/** Слова, після яких «№» у тексті листа справді означає номер документа. */
+const DOC_WORD = `(?<![${LETTER}])(?:наказ|розпоряд|лист|протокол|записк|рішенн|постанов|доручен|вих|вх)[${LETTER}]*\\.?`;
+/** У тілі листа: «наказом № 15», «лист №1/09-12», «вих. № 45» або «№ 45 від 03.11…». */
+const BODY_NUMBER_RE = new RegExp(
+  `${DOC_WORD}\\s*${NUMBER_RE.source}|${NUMBER_RE.source}(?=\\s+від\\s+\\d)`,
+  'iu',
+);
+
+/**
+ * Номер документа в тексті листа. На відміну від теми й назв файлів, «№» тут має стояти після
+ * слова-документа або перед «від <дата>»: «пріоритет №1» чи «аудиторія №150» — не номер.
+ */
+export function findBodyNumber(body: string): string | null {
+  const m = body.match(BODY_NUMBER_RE);
+  const raw = m && (m[1] ?? m[2]);
+  if (!raw) return null;
+  const value = raw.replace(FILE_EXT, '').replace(/[.\-/]+$/, '');
+  return /\d/.test(value) ? value : null;
+}
+
 const MONTHS = [
   'січня', 'лютого', 'березня', 'квітня', 'травня', 'червня',
   'липня', 'серпня', 'вересня', 'жовтня', 'листопада', 'грудня',

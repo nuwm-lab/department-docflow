@@ -1,6 +1,7 @@
 // Popup: визначає відкритий лист Gmail або документ iDoc, входить у Google,
 // читає документ повністю й показує форму збереження з автоматично заповненими реквізитами.
-import { makeDraft } from '../classify/draft';
+import { makeDraft, plainText } from '../classify/draft';
+import { matchTopics } from '../classify/topics';
 import {
   callBackground,
   type AuthStatus,
@@ -12,7 +13,10 @@ import {
   type SaveProgress,
   type SaveRequest,
   type SaveResult,
+  type SaveFields,
+  type TelegramOutcome,
 } from '../shared/messages';
+import { buildTelegramMessage } from '../storage/telegram';
 import { getLastEmail, getSettings } from '../shared/storage';
 import { IDOC_ORIGIN, orderFromUrl } from '../sources/idoc/parse';
 import { buildLetterMarkdown, markdownFileName } from '../storage/markdown';
@@ -44,14 +48,20 @@ const f = {
   mdPreview: $<HTMLDetailsElement>('md-preview'),
   mdTitle: $<HTMLElement>('md-title'),
   mdText: $<HTMLPreElement>('md-text'),
+  topicsBox: $<HTMLFieldSetElement>('topics-box'),
+  topicsList: $<HTMLUListElement>('topics-list'),
 };
 
 const saveBtn = $<HTMLButtonElement>('save-btn');
+const saveTgBtn = $<HTMLButtonElement>('save-tg-btn');
 const dup = {
   box: $<HTMLDivElement>('dup-box'),
   text: $<HTMLParagraphElement>('dup-text'),
   folder: $<HTMLAnchorElement>('dup-folder'),
   registry: $<HTMLAnchorElement>('dup-registry'),
+  tg: $<HTMLDivElement>('dup-tg'),
+  tgBtn: $<HTMLButtonElement>('dup-tg-btn'),
+  tgStatus: $<HTMLParagraphElement>('dup-tg-status'),
   confirm: $<HTMLInputElement>('dup-confirm'),
 };
 const result = {
@@ -61,6 +71,8 @@ const result = {
   folder: $<HTMLAnchorElement>('result-folder'),
   registry: $<HTMLAnchorElement>('result-registry'),
   retry: $<HTMLButtonElement>('retry-btn'),
+  tg: $<HTMLParagraphElement>('result-tg'),
+  tgRetry: $<HTMLButtonElement>('tg-retry-btn'),
 };
 const progressBox = $<HTMLDivElement>('progress');
 const progressBar = $<HTMLProgressElement>('progress-bar');
@@ -92,6 +104,7 @@ const formatDateTime = (iso: string) =>
 type OpenedTab =
   | { kind: 'gmail'; info: OpenedMessageInfo }
   | { kind: 'idoc'; tabId: number; order: string | null }
+  | { kind: 'web'; tabId: number; url: string }
   | { kind: 'other' }
   | { kind: 'no-script' };
 
@@ -99,6 +112,9 @@ async function getOpenedTab(): Promise<OpenedTab> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id && tab.url?.startsWith(`${IDOC_ORIGIN}/`)) {
     return { kind: 'idoc', tabId: tab.id, order: orderFromUrl(tab.url) };
+  }
+  if (tab?.id && tab.url && /^https?:\/\//.test(tab.url) && !tab.url.startsWith('https://mail.google.com/')) {
+    return { kind: 'web', tabId: tab.id, url: tab.url };
   }
   if (!tab?.id || !tab.url?.startsWith('https://mail.google.com/')) return { kind: 'other' };
   try {
@@ -181,7 +197,9 @@ async function connectByIndex(accountIndex: number, messageId: string, text?: st
 // ---------- Форма збереження ----------
 
 async function loadDocument(email: string, messageId: string) {
-  setStatus(currentSource.kind === 'idoc' ? 'Читаю документ з iDoc…' : 'Читаю лист…');
+  setStatus(
+    currentSource.kind === 'idoc' ? 'Читаю документ з iDoc…' : currentSource.kind === 'web' ? 'Читаю сторінку…' : 'Читаю лист…',
+  );
   form.hidden = true;
   dup.box.hidden = true;
   result.box.hidden = true;
@@ -235,7 +253,9 @@ function renderForm(email: string, p: PreparedDocument) {
       const name = Object.assign(document.createElement('span'), { className: 'name', textContent: a.filename });
       const size = Object.assign(document.createElement('span'), {
         className: 'size',
-        textContent: formatSize(a.size) + (a.inline ? ', вбудоване' : ''),
+        // Посилання зі сторінки: розмір невідомий до завантаження — показуємо текст посилання.
+        textContent: a.size ? formatSize(a.size) + (a.inline ? ', вбудоване' : '') : 'посилання',
+        title: a.linkText ?? '',
       });
       label.append(cb, name, size);
       li.append(label);
@@ -243,6 +263,7 @@ function renderForm(email: string, p: PreparedDocument) {
     }),
   );
   f.attEmpty.hidden = doc.attachments.length > 0;
+  renderTopics(p, draft.summary);
   f.mdTitle.textContent = `${markdownFileName(doc)} — попередній перегляд`;
 
   updateFolderName();
@@ -252,11 +273,37 @@ function renderForm(email: string, p: PreparedDocument) {
   updateSaveButton();
 }
 
+/** Теми з _config.json: знайдені за ключовими словами — з галочкою і першими. */
+function renderTopics(p: PreparedDocument, summary: string) {
+  const all = p.config.topics;
+  f.topicsBox.hidden = all.length === 0;
+  const text = [p.doc.subject, summary, plainText(p.doc), ...p.doc.attachments.map((a) => a.filename)].join('\n');
+  const matched = new Set(matchTopics(text, all));
+  const ordered = [...all.filter((t) => matched.has(t.name)), ...all.filter((t) => !matched.has(t.name))];
+  f.topicsList.replaceChildren(
+    ...ordered.map((t) => {
+      const label = document.createElement('label');
+      const cb = Object.assign(document.createElement('input'), { type: 'checkbox', checked: matched.has(t.name) });
+      cb.dataset.topic = t.name;
+      label.append(cb, Object.assign(document.createElement('span'), { textContent: t.name }));
+      const li = document.createElement('li');
+      li.append(label);
+      return li;
+    }),
+  );
+}
+
+const selectedTopics = () =>
+  Array.from(f.topicsList.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+    .filter((cb) => cb.checked)
+    .map((cb) => cb.dataset.topic ?? '');
+
 // ---------- Дублікати, збереження, результат ----------
 
 function showDuplicate(d: DuplicateInfo) {
   const when = [d.savedAt, d.savedBy].filter(Boolean).join(', ');
-  const where = prepared && d.year !== prepared.location.path.split(' / ').pop() ? ` (реєстр ${d.year})` : '';
+  // Шлях — «Корінь / 2026-2027» або «Корінь / 2026-2027 / 05. Вхідна документація».
+  const where = prepared && !prepared.location.path.split(' / ').includes(d.year) ? ` (реєстр ${d.year})` : '';
   dup.text.textContent =
     d.by === 'message-id'
       ? `Вже збережено${when ? `: ${when}` : ''}${where}.`
@@ -267,13 +314,74 @@ function showDuplicate(d: DuplicateInfo) {
   dup.registry.hidden = !d.registryUrl;
   if (d.registryUrl) dup.registry.href = d.registryUrl;
   dup.confirm.checked = false;
+  // Документ уже є — можна лише повідомити колег, не зберігаючи вдруге.
+  dup.tg.hidden = !prepared?.config.telegram;
+  dup.tgBtn.disabled = false;
+  dup.tgStatus.hidden = true;
+  dup.tgBtn.onclick = () => sendExistingToTelegram(d);
   dup.box.hidden = false;
   updateSaveButton();
 }
 
+/** Повідомлення в Telegram про вже збережений документ: реквізити з форми, посилання — на наявну папку. */
+async function sendExistingToTelegram(d: DuplicateInfo) {
+  if (!prepared || !currentEmail) return;
+  const text = buildTelegramMessage({
+    fields: readFields(),
+    text: plainText(prepared.doc),
+    sourceUrl: prepared.doc.source === 'web' ? prepared.doc.url : undefined,
+    folderUrl: d.folderUrl,
+    attachmentCount: selectedAttachmentNames().length,
+  });
+  dup.tgBtn.disabled = true;
+  dup.tgStatus.hidden = false;
+  dup.tgStatus.className = 'small muted';
+  dup.tgStatus.textContent = 'Надсилаю…';
+  const res = await callBackground<{ sent: true }>({ type: 'SEND_TELEGRAM', email: currentEmail, text });
+  dup.tgStatus.className = `small ${res.ok ? 'tg-ok' : 'tg-error'}`;
+  dup.tgStatus.textContent = res.ok ? '✓ Повідомлення надіслано в Telegram' : `Не надіслано: ${res.error}`;
+  dup.tgBtn.disabled = res.ok;
+}
+
+function readFields(): SaveFields {
+  return {
+    type: f.type.value,
+    number: f.number.value.trim(),
+    documentDate: f.date.value,
+    from: f.from.value.trim(),
+    summary: f.summary.value.trim(),
+    note: f.note.value.trim(),
+  };
+}
+
 function updateSaveButton() {
-  saveBtn.disabled = saving || (!dup.box.hidden && !dup.confirm.checked);
-  saveBtn.textContent = !dup.box.hidden ? 'Зберегти ще раз' : 'Зберегти';
+  const again = !dup.box.hidden;
+  saveBtn.disabled = saveTgBtn.disabled = saving || (again && !dup.confirm.checked);
+  saveBtn.textContent = again ? 'Зберегти ще раз' : 'Зберегти';
+  // Друга кнопка — лише якщо в _config.json налаштовано бота й канал.
+  saveTgBtn.hidden = !prepared?.config.telegram;
+  saveTgBtn.textContent = again ? 'Зберегти ще раз і повідомити в Telegram' : 'Зберегти й повідомити в Telegram';
+}
+
+function showTelegram(t: TelegramOutcome | undefined) {
+  result.tgRetry.hidden = true;
+  result.tg.hidden = !t;
+  if (!t) return;
+  if (t.sent) {
+    result.tg.className = 'tg-ok';
+    result.tg.textContent = '✓ Повідомлення надіслано в Telegram';
+    return;
+  }
+  result.tg.className = 'tg-error';
+  result.tg.textContent = `Документ збережено, але повідомлення в Telegram не надіслано: ${t.error}`;
+  result.tgRetry.hidden = false;
+  result.tgRetry.onclick = async () => {
+    if (!currentEmail) return;
+    result.tgRetry.disabled = true;
+    const res = await callBackground<{ sent: true }>({ type: 'SEND_TELEGRAM', email: currentEmail, text: t.text });
+    result.tgRetry.disabled = false;
+    showTelegram(res.ok ? { sent: true } : { ...t, error: res.error });
+  };
 }
 
 function setLink(a: HTMLAnchorElement, url: string | null | undefined) {
@@ -286,10 +394,11 @@ function showResult(kind: 'ok' | 'error', text: string) {
   result.text.textContent = text;
   result.failed.replaceChildren();
   result.retry.hidden = true;
+  showTelegram(undefined);
   result.box.hidden = false;
 }
 
-function buildRequest(): SaveRequest | null {
+function buildRequest(notifyTelegram: boolean): SaveRequest | null {
   if (!prepared || !currentEmail) return null;
   const doc = prepared.doc;
   const checked = Array.from(f.attList.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).filter(
@@ -299,18 +408,13 @@ function buildRequest(): SaveRequest | null {
     email: currentEmail,
     source: currentSource,
     messageId: doc.sourceId,
-    fields: {
-      type: f.type.value,
-      number: f.number.value.trim(),
-      documentDate: f.date.value,
-      from: f.from.value.trim(),
-      summary: f.summary.value.trim(),
-      note: f.note.value.trim(),
-    },
+    fields: readFields(),
     folderName: f.folderName.textContent ?? '',
     attachmentIds: checked.map((cb) => doc.attachments[Number(cb.dataset.index)].id),
     letterMarkdown: buildLetterMarkdown(doc, selectedAttachmentNames(), f.note.value),
     confirmDuplicate: !dup.box.hidden && dup.confirm.checked,
+    notifyTelegram,
+    topics: selectedTopics(),
   };
 }
 
@@ -343,6 +447,7 @@ async function runSave(request: SaveRequest) {
       showResult('ok', `✓ Збережено: «${r.folderName}»`);
       setLink(result.folder, r.folderUrl);
       setLink(result.registry, r.registryUrl);
+      showTelegram(r.telegram);
       break;
     case 'duplicate':
       showDuplicate(r.duplicate);
@@ -367,7 +472,7 @@ async function runSave(request: SaveRequest) {
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const request = buildRequest();
+  const request = buildRequest((e as SubmitEvent).submitter === saveTgBtn);
   if (request && !saving) await runSave(request);
 });
 dup.confirm.addEventListener('change', updateSaveButton);
@@ -431,7 +536,10 @@ async function init() {
   const opened = await getOpenedTab();
   if (opened.kind === 'idoc') return initIdoc(opened.tabId, opened.order);
   if (opened.kind === 'no-script') return setStatus('Оновіть вкладку Gmail (F5), щоб розширення її побачило');
-  if (opened.kind === 'other' || !opened.info.selectedId) return setStatus('Відкрийте лист у Gmail або документ в iDoc');
+  if (opened.kind === 'web') return initWeb(opened.tabId, opened.url);
+  if (opened.kind === 'other' || !opened.info.selectedId) {
+    return setStatus('Відкрийте лист у Gmail, документ в iDoc або сторінку з оголошенням');
+  }
 
   const { info } = opened;
   if (info.accountEmail) await connect(info.accountEmail, info.selectedId!);
@@ -450,6 +558,14 @@ async function initIdoc(tabId: number, order: string | null) {
   const email = await getLastEmail();
   if (email) await connect(email, order);
   else await connectByIndex(0, order, 'Щоб зберігати документи на Диск кафедри, увійдіть у Google під університетською поштою.');
+}
+
+/** Веб-сторінка (оголошення про конкурс тощо). Акаунт — як для iDoc. */
+async function initWeb(tabId: number, url: string) {
+  currentSource = { kind: 'web', tabId };
+  const email = await getLastEmail();
+  if (email) await connect(email, url);
+  else await connectByIndex(0, url, 'Щоб зберігати сторінки на Диск кафедри, увійдіть у Google під університетською поштою.');
 }
 
 init().catch((err) => setStatus(`Помилка: ${String(err)}`, 'error'));

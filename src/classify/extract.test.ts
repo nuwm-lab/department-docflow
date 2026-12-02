@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSummary, cleanSubject, findDocumentDate, findNumber } from './extract';
+import { buildSummary, cleanSubject, findBodyNumber, findDocumentDate, findNumber } from './extract';
 
 const SUBJECT = 'Наказ № 123-к від 05.11.2026 Про організацію навчального процесу';
 
@@ -31,6 +31,21 @@ describe('findNumber', () => {
   it('прибирає кінцеву крапку, ігнорує № без цифр', () => {
     expect(findNumber(['наказом № 15.'])).toBe('15');
     expect(findNumber(['№ п/п'])).toBeNull();
+  });
+});
+
+describe('findBodyNumber', () => {
+  it('номер після слова-документа або перед «від <дата>»', () => {
+    expect(findBodyNumber('Відповідно до наказу № 15-к від 03.11.2026')).toBe('15-к');
+    expect(findBodyNumber('на ваш лист №1/09-1234')).toBe('1/09-1234');
+    expect(findBodyNumber('вих. № 45')).toBe('45');
+    expect(findBodyNumber('Документ № 77 від 05.11.2026')).toBe('77');
+  });
+
+  it('випадкове «№» у тексті — не номер', () => {
+    expect(findBodyNumber('обрати гідне майбутнє НУВГП – на сьогодні пріоритет №1.')).toBeNull();
+    expect(findBodyNumber('збір в аудиторії №150')).toBeNull();
+    expect(findBodyNumber('для нових №2 і №3')).toBeNull();
   });
 });
 

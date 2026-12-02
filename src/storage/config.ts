@@ -1,4 +1,4 @@
-// Спільні налаштування кафедри: файл _config.json у кореневій папці «Вхідна документація».
+// Спільні налаштування кафедри: файл _config.json у кореневій папці (тій, що вказана в налаштуваннях розширення).
 // Розбір і перевірка — без звернень до Google (чисті функції, покриті тестами).
 
 export const CONFIG_FILE_NAME = '_config.json';
@@ -16,9 +16,30 @@ export interface ClassificationRule {
   fromAddresses?: string[];
 }
 
+/** Тема для колонки «Теми» реєстру: ставиться, якщо в документі є ключове слово. */
+export interface TopicRule {
+  /** Назва теми в реєстрі, напр. «Олімпіади». */
+  name: string;
+  /** Корені слів без урахування регістру: «олімпіад» знайде й «олімпіади», й «олімпіаді». */
+  keywords: string[];
+}
+
+/** Бот і канал для повідомлень про нові документи. */
+export interface TelegramSettings {
+  /** Токен від @BotFather, «123456789:AA…». */
+  botToken: string;
+  /** Канал: «@назва_каналу» або числовий ID «-100…». */
+  chatId: string;
+}
+
 export interface DocflowConfig {
   /** Назва папки поточного навчального року; null — визначати за датою. */
   currentYearFolder: string | null;
+  /**
+   * Підпапка в папці року, куди зберігати документи й реєстр, напр. «05. Вхідна документація».
+   * null — просто в папку року. Якщо задано, папку року розширення не створює (її копіюють зі зразка).
+   */
+  incomingFolder: string | null;
   documentTypes: string[];
   rules: ClassificationRule[];
   folderNameTemplate: string;
@@ -26,12 +47,17 @@ export interface DocflowConfig {
   alsoSavePdf: boolean;
   /** Шукати дублікати й у реєстрі попереднього року (листи кінця серпня). */
   checkPreviousYear: boolean;
+  /** null — кнопки «Зберегти й повідомити в Telegram» немає. */
+  telegram: TelegramSettings | null;
+  /** Теми для реєстру; порожньо — блоку «Теми» у вікні збереження немає. */
+  topics: TopicRule[];
 }
 
 export const FALLBACK_TYPE = 'Інше';
 
 export const DEFAULT_CONFIG: DocflowConfig = {
   currentYearFolder: null,
+  incomingFolder: null,
   documentTypes: ['Наказ', 'Розпорядження', 'Вхідний лист', 'Службова записка', 'Протокол', FALLBACK_TYPE],
   rules: [
     { type: 'Наказ', subjectContains: ['наказ'] },
@@ -41,6 +67,8 @@ export const DEFAULT_CONFIG: DocflowConfig = {
   bodyFormat: 'markdown',
   alsoSavePdf: false,
   checkPreviousYear: true,
+  telegram: null,
+  topics: [],
 };
 
 export class ConfigError extends Error {
@@ -87,11 +115,16 @@ export function parseConfig(text: string): ParsedConfig {
     if (!KNOWN_KEYS.has(key)) warnings.push(`Невідоме поле «${key}» — його пропущено.`);
   }
 
-  if ('currentYearFolder' in obj) {
-    const v = obj.currentYearFolder;
-    if (v === null || v === '') config.currentYearFolder = null;
-    else if (typeof v === 'string') config.currentYearFolder = v.trim();
-    else throw new ConfigError('Поле «currentYearFolder» має бути рядком, наприклад "2026-2027".');
+  const folderNames = [
+    ['currentYearFolder', '"2026-2027"'],
+    ['incomingFolder', '"05. Вхідна документація"'],
+  ] as const;
+  for (const [key, example] of folderNames) {
+    if (!(key in obj)) continue;
+    const v = obj[key];
+    if (v === null || (typeof v === 'string' && !v.trim())) config[key] = null;
+    else if (typeof v === 'string') config[key] = v.trim();
+    else throw new ConfigError(`Поле «${key}» має бути рядком, наприклад ${example}.`);
   }
 
   if ('documentTypes' in obj) {
@@ -133,7 +166,55 @@ export function parseConfig(text: string): ParsedConfig {
     }
   }
 
+  if ('telegram' in obj) config.telegram = parseTelegram(obj.telegram);
+  if ('topics' in obj) config.topics = parseTopics(obj.topics, warnings);
+
   return { config, warnings };
+}
+
+function parseTopics(v: unknown, warnings: string[]): TopicRule[] {
+  if (!Array.isArray(v)) {
+    throw new ConfigError('Поле «topics» має бути списком { "name": "Олімпіади", "keywords": ["олімпіад", …] }.');
+  }
+  return v.map((t, i) => {
+    const n = i + 1;
+    if (typeof t !== 'object' || t === null || Array.isArray(t)) {
+      throw new ConfigError(`Тема №${n} у «topics» має бути об’єктом { "name": …, "keywords": […] }.`);
+    }
+    const obj = t as Record<string, unknown>;
+    if (typeof obj.name !== 'string' || !obj.name.trim()) {
+      throw new ConfigError(`Тема №${n} у «topics» не має поля «name».`);
+    }
+    const name = obj.name.trim();
+    const kw = typeof obj.keywords === 'string' ? [obj.keywords] : obj.keywords;
+    if (kw !== undefined && !isStringArray(kw)) {
+      throw new ConfigError(`Тема «${name}»: «keywords» має бути списком рядків.`);
+    }
+    const keywords = clean(kw ?? []).map((k) => k.toLowerCase());
+    if (!keywords.length) warnings.push(`Тема «${name}» не має ключових слів — її можна вибрати лише вручну.`);
+    return { name, keywords };
+  });
+}
+
+const TELEGRAM_EXAMPLE = '{ "botToken": "123456789:AA…", "chatId": "@назва_каналу" }';
+
+function parseTelegram(v: unknown): TelegramSettings | null {
+  if (v === null) return null;
+  if (typeof v !== 'object' || Array.isArray(v)) {
+    throw new ConfigError(`Поле «telegram» має бути об’єктом ${TELEGRAM_EXAMPLE}.`);
+  }
+  const obj = v as Record<string, unknown>;
+  const botToken = typeof obj.botToken === 'string' ? obj.botToken.trim() : '';
+  const chatId = typeof obj.chatId === 'number' ? String(obj.chatId) : typeof obj.chatId === 'string' ? obj.chatId.trim() : '';
+  // Порожній блок — Telegram ще не налаштовано (зручно тримати заготовку в файлі).
+  if (!botToken && !chatId) return null;
+  if (!/^\d+:[\w-]{30,}$/.test(botToken)) {
+    throw new ConfigError('«telegram.botToken» має бути токеном від @BotFather, наприклад "123456789:AAH…".');
+  }
+  if (!/^(@\w{4,}|-?\d+)$/.test(chatId)) {
+    throw new ConfigError('«telegram.chatId» має бути назвою каналу "@назва_каналу" або числовим ID "-100…".');
+  }
+  return { botToken, chatId };
 }
 
 function parseRule(r: unknown, n: number, types: string[], warnings: string[]): ClassificationRule {

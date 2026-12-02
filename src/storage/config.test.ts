@@ -1,6 +1,50 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, DEFAULT_CONFIG, FALLBACK_TYPE, parseConfig } from './config';
 
+describe('topics', () => {
+  it('теми з ключовими словами', () => {
+    const { config, warnings } = parseConfig(
+      JSON.stringify({
+        topics: [
+          { name: ' Олімпіади ', keywords: ['Олімпіад', ' конкурс', ''] },
+          { name: 'Кадри', keywords: [] },
+        ],
+      }),
+    );
+    expect(config.topics).toEqual([
+      { name: 'Олімпіади', keywords: ['олімпіад', 'конкурс'] },
+      { name: 'Кадри', keywords: [] },
+    ]);
+    expect(warnings.join(' ')).toMatch(/Кадри/);
+    expect(parseConfig('{}').config.topics).toEqual([]);
+  });
+  it('помилки', () => {
+    expect(() => parseConfig('{"topics": {}}')).toThrow(ConfigError);
+    expect(() => parseConfig('{"topics": [{"keywords": ["x"]}]}')).toThrow(/name/);
+    expect(() => parseConfig('{"topics": [{"name": "x", "keywords": [1]}]}')).toThrow(/keywords/);
+  });
+});
+
+describe('telegram', () => {
+  const token = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
+  it('за замовчуванням вимкнено, порожня заготовка — теж', () => {
+    expect(parseConfig('{}').config.telegram).toBeNull();
+    expect(parseConfig('{"telegram": {"botToken": "", "chatId": ""}}').config.telegram).toBeNull();
+  });
+  it('бот і канал', () => {
+    const t = parseConfig(JSON.stringify({ telegram: { botToken: ` ${token} `, chatId: '@ipz_news' } })).config.telegram;
+    expect(t).toEqual({ botToken: token, chatId: '@ipz_news' });
+    expect(parseConfig(JSON.stringify({ telegram: { botToken: token, chatId: -1001234567890 } })).config.telegram?.chatId).toBe(
+      '-1001234567890',
+    );
+  });
+  it('помилки', () => {
+    expect(() => parseConfig('{"telegram": "x"}')).toThrow(ConfigError);
+    expect(() => parseConfig(JSON.stringify({ telegram: { botToken: 'abc', chatId: '@ipz_news' } }))).toThrow(/botToken/);
+    expect(() => parseConfig(JSON.stringify({ telegram: { botToken: token, chatId: 'ipz' } }))).toThrow(/chatId/);
+  });
+});
+
 describe('parseConfig', () => {
   it('приклад із ТЗ розбирається без зауважень', () => {
     const text = JSON.stringify({
@@ -33,6 +77,15 @@ describe('parseConfig', () => {
 
   it('порожній currentYearFolder — визначати за датою', () => {
     expect(parseConfig('{"currentYearFolder":""}').config.currentYearFolder).toBeNull();
+  });
+
+  it('incomingFolder — назва підпапки року; порожній — null', () => {
+    expect(parseConfig('{"incomingFolder":" 05. Вхідна документація "}').config.incomingFolder).toBe(
+      '05. Вхідна документація',
+    );
+    expect(parseConfig('{"incomingFolder":""}').config.incomingFolder).toBeNull();
+    expect(parseConfig('{}').config.incomingFolder).toBeNull();
+    expect(() => parseConfig('{"incomingFolder":5}')).toThrow(/incomingFolder/);
   });
 
   it('завжди додає тип «Інше»', () => {

@@ -5,6 +5,7 @@ import { base64UrlToBytes, parseGmailMessage } from '../sources/gmail/parse';
 import type { SourceAttachment, SourceDocument } from '../sources/types';
 import { getAttachmentData, getMessageFull, getRawMessage } from './api/gmail';
 import { getIdocDocument, getIdocFile } from './api/idoc';
+import { getWebDocument, getWebFile } from './api/web';
 
 export interface FileToSave {
   name: string;
@@ -14,9 +15,17 @@ export interface FileToSave {
 
 export async function loadSourceDocument(email: string, source: DocumentSource, id: string): Promise<SourceDocument> {
   const doc =
-    source.kind === 'idoc' ? await getIdocDocument(source.tabId) : parseGmailMessage(await getMessageFull(email, id));
+    source.kind === 'idoc'
+      ? await getIdocDocument(source.tabId)
+      : source.kind === 'web'
+        ? await getWebDocument(source.tabId)
+        : parseGmailMessage(await getMessageFull(email, id));
   if (doc.sourceId !== id) {
-    throw new Error('У вкладці iDoc уже відкрито інший документ. Натисніть на розширення ще раз.');
+    throw new Error(
+      source.kind === 'web'
+        ? 'У вкладці вже відкрито іншу сторінку. Натисніть на розширення ще раз.'
+        : 'У вкладці iDoc уже відкрито інший документ. Натисніть на розширення ще раз.',
+    );
   }
   return doc;
 }
@@ -28,6 +37,7 @@ export async function attachmentBytes(
   doc: SourceDocument,
   a: SourceAttachment,
 ): Promise<Uint8Array> {
+  if (source.kind === 'web') return getWebFile(source.tabId, a.downloadId ?? '', a.filename);
   if (source.kind === 'idoc') {
     if (!a.downloadId) throw new Error(`Немає посилання на файл «${a.filename}» в iDoc`);
     return getIdocFile(source.tabId, a.downloadId);
@@ -46,7 +56,7 @@ export async function originalFile(
     const raw = await getRawMessage(email, doc.sourceId);
     return { name: 'Оригінал.eml', mimeType: 'message/rfc822', bytes: base64UrlToBytes(raw) };
   }
-  if (!doc.original) return null;
+  if (source.kind === 'web' || !doc.original) return null;
   const bytes = await attachmentBytes(email, source, doc, doc.original);
   return { name: doc.original.filename, mimeType: doc.original.mimeType, bytes };
 }

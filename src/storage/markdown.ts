@@ -98,12 +98,27 @@ function buildIdocMarkdown(doc: SourceDocument, attachmentNames: string[], note:
   return [`# ${title}`, '', ...meta, '', '---', '', body || '_(текст документа — в Оригінал.pdf)_', ''].join('\n');
 }
 
+/** Веб-сторінка: сайт, адреса, дата публікації, текст сторінки. */
+function buildWebMarkdown(doc: SourceDocument, attachmentNames: string[], note: string): string {
+  const meta = [
+    `- **Сайт:** ${esc(doc.from.name)}`,
+    doc.url ? `- **Адреса:** <${doc.url}>` : null,
+    doc.publishedAt ? `- **Опубліковано:** ${formatDateTime(doc.publishedAt)}` : null,
+    `- **Збережено:** ${formatDateTime(doc.receivedAt)}`,
+    `- **Додатки:** ${attachmentNames.length ? esc(attachmentNames.join(', ')) : 'немає'}`,
+    note.trim() ? `- **Примітка:** ${esc(note.trim())}` : null,
+  ].filter(Boolean);
+  const body = doc.html ? htmlToMarkdown(doc.html) : '';
+  return [`# ${esc(doc.subject || '(без назви)')}`, '', ...meta, '', '---', '', body || '_(сторінка без тексту)_', ''].join('\n');
+}
+
 /** Назва .md-файлу документа. */
 export const markdownFileName = (doc: Pick<SourceDocument, 'source'>) =>
-  doc.source === 'idoc' ? 'Документ.md' : 'Лист.md';
+  doc.source === 'idoc' ? 'Документ.md' : doc.source === 'web' ? 'Сторінка.md' : 'Лист.md';
 
 export function buildLetterMarkdown(doc: SourceDocument, attachmentNames: string[], note = ''): string {
   if (doc.source === 'idoc') return buildIdocMarkdown(doc, attachmentNames, note);
+  if (doc.source === 'web') return buildWebMarkdown(doc, attachmentNames, note);
   const meta = [
     `- **Від кого:** ${esc(formatAddress(doc.from))}`,
     doc.to.length ? `- **Кому:** ${esc(doc.to.map(formatAddress).join(', '))}` : null,

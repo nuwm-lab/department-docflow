@@ -24,9 +24,11 @@ export interface SourceAttachment {
   inline: boolean;
   /** Вміст у base64url, якщо джерело віддало його одразу (дрібні частини Gmail). */
   data?: string;
+  /** Текст посилання на сторінці (веб-сторінка): «Положення про конкурс». */
+  linkText?: string;
 }
 
-export type SourceKind = 'gmail' | 'idoc';
+export type SourceKind = 'gmail' | 'idoc' | 'web';
 
 /** Реквізити, які джерело знає точно (iDoc), — замість евристик за темою листа. */
 export interface KnownRequisites {
@@ -63,8 +65,10 @@ export interface SourceDocument {
   html: string | null;
   text: string | null;
   attachments: SourceAttachment[];
-  /** Посилання на документ у джерелі (iDoc). */
+  /** Посилання на документ у джерелі (iDoc, адреса веб-сторінки). */
   url?: string;
+  /** Дата публікації веб-сторінки (ISO), якщо сайт її вказує. */
+  publishedAt?: string;
   /** Підписаний оригінал документа (друкована форма iDoc, PDF). У Gmail оригінал — .eml. */
   original?: SourceAttachment;
   /** Реквізити з джерела (iDoc). */

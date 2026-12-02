@@ -55,8 +55,8 @@ export interface SaveFields {
   note: string;
 }
 
-/** Звідки документ: лист Gmail або документ iDoc у вкладці tabId. */
-export type DocumentSource = { kind: 'gmail' } | { kind: 'idoc'; tabId: number };
+/** Звідки документ: лист Gmail, документ iDoc або веб-сторінка у вкладці tabId. */
+export type DocumentSource = { kind: 'gmail' } | { kind: 'idoc'; tabId: number } | { kind: 'web'; tabId: number };
 
 export interface SaveRequest {
   email: string;
@@ -72,10 +72,17 @@ export interface SaveRequest {
   letterMarkdown: string;
   /** Користувач підтвердив повторне збереження дубліката. */
   confirmDuplicate: boolean;
+  /** Після збереження повідомити в Telegram-канал (кнопка «Зберегти й повідомити»). */
+  notifyTelegram: boolean;
+  /** Теми для колонки «Теми» реєстру. */
+  topics: string[];
 }
 
+/** Результат повідомлення в Telegram; text — готове повідомлення для повторної спроби. */
+export type TelegramOutcome = { sent: true } | { sent: false; error: string; text: string };
+
 export type SaveResult =
-  | { status: 'saved'; folderUrl: string; folderName: string; registryUrl: string }
+  | { status: 'saved'; folderUrl: string; folderName: string; registryUrl: string; telegram?: TelegramOutcome }
   | { status: 'duplicate'; duplicate: DuplicateInfo }
   | { status: 'partial'; failed: { name: string; error: string }[]; folderUrl: string; folderName: string };
 
@@ -141,7 +148,9 @@ export type BackgroundRequest =
   | { type: 'PREPARE_DOCUMENT'; email: string; source: DocumentSource; messageId: string }
   | { type: 'SAVE_DOCUMENT'; request: SaveRequest }
   | { type: 'GET_SAVE_LOCATION'; email: string }
-  | { type: 'CHECK_ACCESS'; email: string };
+  | { type: 'CHECK_ACCESS'; email: string }
+  /** Повторно надіслати повідомлення в Telegram (налаштування — з _config.json). */
+  | { type: 'SEND_TELEGRAM'; email: string; text: string };
 
 /** Уніфікована відповідь service worker. */
 export type Result<T> =

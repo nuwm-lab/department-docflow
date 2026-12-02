@@ -11,7 +11,8 @@ import type {
 } from '../shared/messages';
 import { addLog } from '../shared/log';
 import { saveDocument } from './save';
-import { checkAccess, getSaveLocation } from './workspace';
+import { checkAccess, getSaveLocation, loadWorkspace, WorkspaceError } from './workspace';
+import { sendTelegramMessage } from './api/telegram';
 import { getSettings } from '../shared/storage';
 import { prepareDocument } from './prepare';
 import { AuthError, getToken, resolveAccount, signOut } from './auth';
@@ -29,7 +30,10 @@ async function saveWithLog(request: SaveRequest): Promise<SaveResult> {
   const base = { email: request.email, action: 'save' as const, subject: request.folderName };
   try {
     const res = await saveDocument(request);
-    if (res.status === 'saved') await addLog({ ...base, status: 'saved', subject: res.folderName, link: res.folderUrl });
+    if (res.status === 'saved') {
+      const tg = res.telegram && !res.telegram.sent ? `Telegram: ${res.telegram.error}` : undefined;
+      await addLog({ ...base, status: 'saved', subject: res.folderName, link: res.folderUrl, detail: tg });
+    }
     else if (res.status === 'duplicate') await addLog({ ...base, status: 'duplicate', detail: res.duplicate.folderName });
     else await addLog({ ...base, status: 'partial', detail: res.failed.map((f) => `${f.name}: ${f.error}`).join('; '), link: res.folderUrl });
     return res;
@@ -78,6 +82,12 @@ async function handle(req: BackgroundRequest): Promise<unknown> {
       return (await getSaveLocation(req.email)) satisfies SaveLocation;
     case 'CHECK_ACCESS':
       return (await checkAccess(req.email)) satisfies AccessReport;
+    case 'SEND_TELEGRAM': {
+      const { config } = await loadWorkspace(req.email);
+      if (!config.telegram) throw new WorkspaceError('У _config.json немає налаштувань «telegram».');
+      await sendTelegramMessage(config.telegram, req.text);
+      return { sent: true };
+    }
   }
 }
 

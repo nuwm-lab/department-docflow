@@ -9,6 +9,7 @@ const entry: RegistryEntry = {
   from: 'Деканат',
   summary: '=Про "щось"',
   note: '',
+  topics: ['Стажування', 'Олімпіади'],
   attachmentCount: 2,
   folderUrl: 'https://drive.google.com/drive/folders/abc',
   folderName: '2026-11-11_Наказ_№1-09-12_"Про"',
@@ -17,6 +18,13 @@ const entry: RegistryEntry = {
   messageId: '<m1@mail.gmail.com>',
   md5: ['bbb', 'aaa'],
 };
+
+describe('buildRow за заголовками таблиці', () => {
+  it('старий реєстр без «Теми» і переставлені колонки', () => {
+    const row = buildRow(entry, ['Тип', 'Невідома', 'Теми']);
+    expect(row).toEqual(["'Наказ", '', "'Стажування; Олімпіади"]);
+  });
+});
 
 describe('buildRow', () => {
   const row = buildRow(entry);

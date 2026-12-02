@@ -5,35 +5,55 @@
 // завантаження всіх файлів. Якщо частина файлів не завантажилась, стан запам’ятовується
 // (chrome.storage.session), і повторна спроба використовує ту саму папку й докачує решту.
 import SparkMD5 from 'spark-md5';
-import type { DuplicateInfo, SaveProgress, SaveRequest, SaveResult } from '../shared/messages';
+import type {
+  DuplicateInfo,
+  SaveProgress,
+  SaveRequest,
+  SaveResult,
+  TelegramOutcome,
+} from '../shared/messages';
 import type { SourceDocument } from '../sources/types';
 import { previousAcademicYear } from '../storage/academicYear';
 import { markdownFileName } from '../storage/markdown';
 import { uniqueName, localIsoDate } from '../storage/naming';
-import { buildRow, columnLetter, COLUMNS, findDuplicate } from '../storage/registry';
+import { buildRow, columnLetter, findDuplicate, TOPICS_AFTER, TOPICS_COLUMN } from '../storage/registry';
 import {
   createFolder,
   findChildren,
   folderLink,
   getFile,
   FOLDER_MIME,
-  SPREADSHEET_MIME,
   type DriveFile,
 } from './api/drive';
 import { ApiError } from './api/http';
-import { appendRow, createRegistry, readCellLink, readRegistry, setCellLink } from './api/sheets';
+import {
+  appendRow,
+  createRegistry,
+  insertColumn,
+  readCellLink,
+  readHeader,
+  readRegistry,
+  setCellLink,
+} from './api/sheets';
+import { sendTelegramMessage } from './api/telegram';
 import { uploadFile } from './api/upload';
+import { buildTelegramMessage } from '../storage/telegram';
+import { plainText } from '../classify/draft';
 import { attachmentBytes, loadSourceDocument, originalFile, type FileToSave } from './source';
-import { ensureYearFolder, loadWorkspace, registryName, WorkspaceError, type Workspace } from './workspace';
+import {
+  ensureYearFolder,
+  findRegistry,
+  findYearFolders,
+  loadWorkspace,
+  registryName,
+  WorkspaceError,
+  type Workspace,
+} from './workspace';
 
 /** Скільки файлів завантажувати одночасно. */
 const PARALLEL_UPLOADS = 3;
 
 // ---------- Дублікати ----------
-
-async function findRegistry(email: string, yearFolderId: string, yearName: string): Promise<DriveFile | null> {
-  return (await findChildren(email, yearFolderId, registryName(yearName), SPREADSHEET_MIME))[0] ?? null;
-}
 
 /** Реєстри, де шукати дублікати: поточного року й (опційно) попереднього. */
 async function registriesToCheck(ws: Workspace): Promise<{ year: string; file: DriveFile }[]> {
@@ -44,7 +64,7 @@ async function registriesToCheck(ws: Workspace): Promise<{ year: string; file: D
   }
   const prevName = ws.config.checkPreviousYear ? previousAcademicYear(ws.yearName) : null;
   if (prevName) {
-    const prevFolder = (await findChildren(ws.email, ws.root.id, prevName, FOLDER_MIME))[0];
+    const { yearFolder: prevFolder } = await findYearFolders(ws.email, ws.root, prevName, ws.config.incomingFolder);
     const reg = prevFolder && (await findRegistry(ws.email, prevFolder.id, prevName));
     if (reg) out.push({ year: prevName, file: reg });
   }
@@ -179,7 +199,14 @@ export async function saveDocument(req: SaveRequest): Promise<SaveResult> {
 
   // 1. Документ, оригінал і вкладення з джерела.
   const { source } = req;
-  progress(req, source.kind === 'idoc' ? 'Завантажую документ і додатки з iDoc…' : 'Завантажую лист і вкладення з Gmail…');
+  progress(
+    req,
+    source.kind === 'idoc'
+      ? 'Завантажую документ і додатки з iDoc…'
+      : source.kind === 'web'
+        ? 'Завантажую файли зі сторінки…'
+        : 'Завантажую лист і вкладення з Gmail…',
+  );
   const doc = await loadSourceDocument(email, source, req.messageId);
   const selected = doc.attachments.filter((a) => req.attachmentIds.includes(a.id));
   if (selected.length !== req.attachmentIds.length) {
@@ -246,7 +273,14 @@ export async function saveDocument(req: SaveRequest): Promise<SaveResult> {
   progress(req, 'Додаю запис у реєстр…', files.length, files.length);
   const registry =
     (await findRegistry(email, yearFolder.id, ws.yearName)) ??
-    (await createRegistry(email, yearFolder.id, registryName(ws.yearName)));
+    (await createRegistry(email, yearFolder.id, registryName(ws.yearName, ws.config.incomingFolder)));
+  // Реєстр, створений до появи колонки «Теми», — додаємо її після «Примітка».
+  const header = await readHeader(email, registry.id);
+  if (header.length && !header.includes(TOPICS_COLUMN)) {
+    const at = header.includes(TOPICS_AFTER) ? header.indexOf(TOPICS_AFTER) + 1 : header.length;
+    await insertColumn(email, registry.id, at, TOPICS_COLUMN);
+    header.splice(at, 0, TOPICS_COLUMN);
+  }
   const row = await appendRow(
     email,
     registry.id,
@@ -258,6 +292,7 @@ export async function saveDocument(req: SaveRequest): Promise<SaveResult> {
       from: req.fields.from,
       summary: req.fields.summary,
       note: req.fields.note,
+      topics: req.topics,
       attachmentCount: selected.length,
       folderUrl: folderLink(folder.id),
       folderName: folder.name,
@@ -265,15 +300,34 @@ export async function saveDocument(req: SaveRequest): Promise<SaveResult> {
       savedAt: new Date(),
       messageId: key,
       md5,
-    }),
+    }, header.length ? header : undefined),
   );
   await clearPending(email, req.messageId);
 
   // Назва папки з посиланням замість адреси. Не критично: якщо не вдасться, лишиться адреса-посилання.
   if (row) {
-    await setCellLink(email, registry.id, row, COLUMNS.indexOf('Папка'), folder.name, folderLink(folder.id)).catch(
+    await setCellLink(email, registry.id, row, (header.length ? header : ['Папка']).indexOf('Папка'), folder.name, folderLink(folder.id)).catch(
       (err: unknown) => console.warn('[docflow] не вдалося оформити посилання на папку', err),
     );
+  }
+
+  // 6. Telegram — після реєстру; помилка тут не скасовує збереження.
+  let telegram: TelegramOutcome | undefined;
+  if (req.notifyTelegram && ws.config.telegram) {
+    progress(req, 'Надсилаю повідомлення в Telegram…');
+    const text = buildTelegramMessage({
+      fields: req.fields,
+      text: plainText(doc),
+      sourceUrl: doc.source === 'web' ? doc.url : undefined,
+      folderUrl: folderLink(folder.id),
+      attachmentCount: selected.length,
+    });
+    try {
+      await sendTelegramMessage(ws.config.telegram, text);
+      telegram = { sent: true };
+    } catch (err) {
+      telegram = { sent: false, error: err instanceof Error ? err.message : String(err), text };
+    }
   }
 
   return {
@@ -281,5 +335,6 @@ export async function saveDocument(req: SaveRequest): Promise<SaveResult> {
     folderUrl: folderLink(folder.id),
     folderName: folder.name,
     registryUrl: registry.webViewLink ?? `https://docs.google.com/spreadsheets/d/${registry.id}/edit`,
+    telegram,
   };
 }

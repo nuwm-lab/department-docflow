@@ -103,6 +103,44 @@ export async function createRegistry(email: string, folderId: string, name: stri
   return file;
 }
 
+/** Рядок заголовків реєстру. */
+export async function readHeader(email: string, spreadsheetId: string): Promise<string[]> {
+  const res = await googleFetch(email, `${SHEETS}/${spreadsheetId}/values/${encodeURIComponent(`A1:${columnLetter(25)}1`)}`);
+  return ((await res.json()) as { values?: string[][] }).values?.[0] ?? [];
+}
+
+/** Вставляє колонку name на позицію index (0 — A) з форматом сусідньої зліва колонки. */
+export async function insertColumn(email: string, spreadsheetId: string, index: number, name: string): Promise<void> {
+  const meta = await googleFetch(email, `${SHEETS}/${spreadsheetId}?fields=sheets.properties(sheetId)`);
+  const sheetId = ((await meta.json()) as { sheets: { properties: { sheetId: number } }[] }).sheets[0].properties.sheetId;
+  await googleFetch(email, `${SHEETS}/${spreadsheetId}:batchUpdate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      requests: [
+        {
+          insertDimension: {
+            range: { sheetId, dimension: 'COLUMNS', startIndex: index, endIndex: index + 1 },
+            inheritFromBefore: index > 0,
+          },
+        },
+        {
+          updateDimensionProperties: {
+            range: { sheetId, dimension: 'COLUMNS', startIndex: index, endIndex: index + 1 },
+            properties: { pixelSize: 180, hiddenByUser: false },
+            fields: 'pixelSize,hiddenByUser',
+          },
+        },
+      ],
+    }),
+  });
+  await googleFetch(
+    email,
+    `${SHEETS}/${spreadsheetId}/values/${encodeURIComponent(`${columnLetter(index)}1`)}?valueInputOption=RAW`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ values: [[name]] }) },
+  );
+}
+
 /** Усі значення першого аркуша, як їх бачить користувач (FORMATTED_VALUE). */
 export async function readRegistry(email: string, spreadsheetId: string): Promise<string[][]> {
   const res = await googleFetch(email, `${SHEETS}/${spreadsheetId}/values/${encodeURIComponent(ALL)}`);
