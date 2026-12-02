@@ -57,6 +57,7 @@ const f = {
   tg: $<HTMLTextAreaElement>('f-tg'),
   topicsBox: $<HTMLFieldSetElement>('topics-box'),
   topicsList: $<HTMLUListElement>('topics-list'),
+  topicsClear: $<HTMLButtonElement>('topics-clear'),
 };
 
 const saveBtn = $<HTMLButtonElement>('save-btn');
@@ -282,6 +283,7 @@ function renderForm(email: string, p: PreparedDocument) {
   );
   f.attEmpty.hidden = doc.attachments.length > 0;
   renderTopics(p, draft.summary);
+  updateTopicsClear();
   f.tgRow.hidden = !config.telegram;
   f.tg.value = '';
   for (const el of [f.type, f.summary, f.tg]) delete el.dataset.touched;
@@ -362,10 +364,21 @@ async function runAi(p: PreparedDocument) {
   for (const cb of f.topicsList.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
     cb.checked = chosen.has(cb.dataset.topic ?? '');
   }
+  updateTopicsClear();
   f.aiStatus.textContent = '✨ Заповнено ШІ — перевірте перед збереженням.';
   f.aiBtn.hidden = true;
   updateFolderName();
 }
+
+/** «Зняти всі» — активна, лише коли щось позначено. */
+function updateTopicsClear() {
+  f.topicsClear.disabled = selectedTopics().length === 0;
+}
+f.topicsClear.addEventListener('click', () => {
+  for (const cb of f.topicsList.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) cb.checked = false;
+  updateTopicsClear();
+});
+f.topicsList.addEventListener('change', updateTopicsClear);
 
 const selectedTopics = () =>
   Array.from(f.topicsList.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))

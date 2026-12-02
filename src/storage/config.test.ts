@@ -33,15 +33,35 @@ describe('telegram', () => {
   });
   it('бот і канал', () => {
     const t = parseConfig(JSON.stringify({ telegram: { botToken: ` ${token} `, chatId: '@ipz_news' } })).config.telegram;
-    expect(t).toEqual({ botToken: token, chatId: '@ipz_news' });
+    expect(t).toEqual({ botToken: token, chatId: '@ipz_news', topicId: null });
     expect(parseConfig(JSON.stringify({ telegram: { botToken: token, chatId: -1001234567890 } })).config.telegram?.chatId).toBe(
       '-1001234567890',
     );
   });
+  it('група з темами: посилання на тему або повідомлення в ній', () => {
+    const tg = (extra: Record<string, unknown>) => parseConfig(JSON.stringify({ telegram: { botToken: token, ...extra } })).config.telegram;
+    expect(tg({ topicLink: 'https://t.me/c/1234567890/5' })).toEqual({ botToken: token, chatId: '-1001234567890', topicId: 5 });
+    expect(tg({ topicLink: 'https://t.me/c/1234567890/5/123' })?.topicId).toBe(5);
+    expect(tg({ topicLink: 'https://t.me/c/4347184265/9/12' })).toMatchObject({ chatId: '-1004347184265', topicId: 9 });
+    expect(tg({ topicLink: 'https://t.me/c/4347184265/12?thread=9' })?.topicId).toBe(9);
+    expect(tg({ topicLink: ' <https://t.me/c/4347184265/9/12> ' })?.topicId).toBe(9);
+    expect(tg({ topicLink: 'tg://privatepost?channel=4347184265&post=12&thread=9' })).toMatchObject({ chatId: '-1004347184265', topicId: 9 });
+    expect(tg({ topicLink: 'https://t.me/kafedra_ipz/7/42' })).toMatchObject({ chatId: '@kafedra_ipz', topicId: 7 });
+    expect(tg({ chatId: '-1001234567890', topicId: 5 })?.topicId).toBe(5);
+    const warn = (extra: Record<string, unknown>) =>
+      parseConfig(JSON.stringify({ telegram: { botToken: token, ...extra } })).warnings.join(' ');
+    expect(tg({ topicLink: 'https://example.com' })).toBeNull();
+    expect(warn({ topicLink: 'https://example.com' })).toMatch(/topicLink.*Зараз там: «https:\/\/example\.com».*вимкнено/);
+    expect(warn({ chatId: '-100123', topicId: 'News' })).toMatch(/topicId/);
+  });
+
   it('помилки', () => {
-    expect(() => parseConfig('{"telegram": "x"}')).toThrow(ConfigError);
-    expect(() => parseConfig(JSON.stringify({ telegram: { botToken: 'abc', chatId: '@ipz_news' } }))).toThrow(/botToken/);
-    expect(() => parseConfig(JSON.stringify({ telegram: { botToken: token, chatId: 'ipz' } }))).toThrow(/chatId/);
+    // Помилки Telegram — попередження, а не зупинка: решта налаштувань працює.
+    const bad = (telegram: unknown) => parseConfig(JSON.stringify({ telegram, incomingFolder: '05. Вхідна' }));
+    expect(bad('x').config.telegram).toBeNull();
+    expect(bad('x').config.incomingFolder).toBe('05. Вхідна');
+    expect(bad({ botToken: 'abc', chatId: '@ipz_news' }).warnings.join(' ')).toMatch(/botToken/);
+    expect(bad({ botToken: token, chatId: 'ipz' }).warnings.join(' ')).toMatch(/chatId/);
   });
 });
 

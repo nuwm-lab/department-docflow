@@ -252,7 +252,9 @@ export async function checkAccess(email: string): Promise<AccessReport> {
 
   if (cfg.config.telegram) {
     try {
-      items.push({ label: 'Telegram', status: 'ok', detail: `Канал «${await telegramChatTitle(cfg.config.telegram)}»` });
+      const tg = cfg.config.telegram;
+      const title = await telegramChatTitle(tg);
+      items.push({ label: 'Telegram', status: 'ok', detail: `«${title}»${tg.topicId ? `, тема №${tg.topicId}` : ''}` });
     } catch (err) {
       items.push({ label: 'Telegram', status: 'warn', detail: err instanceof Error ? err.message : String(err) });
     }

@@ -78,6 +78,9 @@ describe('відповідь Interactions API', () => {
       }),
     ).toBe('{"a":1}');
     expect(extractText({ output_text: '{}' })).toBe('{}');
+    expect(
+      extractText({ candidates: [{ content: { parts: [{ text: 'думаю…', thought: true }, { text: '{"b":2}' }] } }] }),
+    ).toBe('{"b":2}');
   });
 });
 

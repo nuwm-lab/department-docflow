@@ -28,8 +28,29 @@ export interface TopicRule {
 export interface TelegramSettings {
   /** Токен від @BotFather, «123456789:AA…». */
   botToken: string;
-  /** Канал: «@назва_каналу» або числовий ID «-100…». */
+  /** Канал чи група: «@назва» або числовий ID «-100…». */
   chatId: string;
+  /** Тема в групі з темами («News»): message_thread_id; null — загальний чат / канал. */
+  topicId: number | null;
+}
+
+/**
+ * Посилання на тему чи повідомлення в ній → група й тема:
+ * «https://t.me/c/1234567890/5» або «…/c/1234567890/5/123» → { chatId: "-1001234567890", topicId: 5 };
+ * «https://t.me/kafedra/5/123» → { chatId: "@kafedra", topicId: 5 }.
+ * Також «…/c/1234567890/123?thread=5» (так копіює Telegram Desktop) і «tg://privatepost?channel=…&post=…&thread=5».
+ * Посилання шукається будь-де в рядку (зайві пробіли, лапки, дужки не заважають).
+ */
+export function parseTelegramLink(link: string): { chatId: string; topicId: number } | null {
+  const s = link.normalize('NFKC');
+  const thread = s.match(/[?&](?:thread|topic)=(\d+)/i)?.[1];
+  const tg = s.match(/tg:\/\/privatepost\?\S*?channel=(\d+)/i);
+  if (tg && thread) return { chatId: `-100${tg[1]}`, topicId: Number(thread) };
+  const priv = s.match(/t\.me\/c\/(\d+)\/(\d+)(?:\/(\d+))?/i);
+  if (priv) return { chatId: `-100${priv[1]}`, topicId: Number(thread ?? priv[2]) };
+  const pub = s.match(/t\.me\/([A-Za-z]\w{3,})\/(\d+)(?:\/(\d+))?/i);
+  if (pub) return { chatId: `@${pub[1]}`, topicId: Number(thread ?? pub[2]) };
+  return null;
 }
 
 export interface DocflowConfig {
@@ -166,7 +187,15 @@ export function parseConfig(text: string): ParsedConfig {
     }
   }
 
-  if ('telegram' in obj) config.telegram = parseTelegram(obj.telegram);
+  // Помилка в блоці Telegram не має зупиняти збереження документів — лише вимикає Telegram.
+  if ('telegram' in obj) {
+    try {
+      config.telegram = parseTelegram(obj.telegram);
+    } catch (err) {
+      if (!(err instanceof ConfigError)) throw err;
+      warnings.push(`${err.message} Повідомлення в Telegram вимкнено, доки це не виправлено.`);
+    }
+  }
   if ('topics' in obj) config.topics = parseTopics(obj.topics, warnings);
 
   return { config, warnings };
@@ -205,16 +234,38 @@ function parseTelegram(v: unknown): TelegramSettings | null {
   }
   const obj = v as Record<string, unknown>;
   const botToken = typeof obj.botToken === 'string' ? obj.botToken.trim() : '';
-  const chatId = typeof obj.chatId === 'number' ? String(obj.chatId) : typeof obj.chatId === 'string' ? obj.chatId.trim() : '';
+  let chatId = typeof obj.chatId === 'number' ? String(obj.chatId) : typeof obj.chatId === 'string' ? obj.chatId.trim() : '';
+  let topicId: number | null = null;
+
+  // «topicLink» — посилання на тему (або повідомлення в ній), з якого беремо і групу, і тему.
+  if (typeof obj.topicLink === 'string' && obj.topicLink.trim()) {
+    const parsed = parseTelegramLink(obj.topicLink.trim());
+    if (!parsed) {
+      throw new ConfigError(
+        `«telegram.topicLink» має бути посиланням на тему чи повідомлення в ній, напр. "https://t.me/c/1234567890/5". ` +
+          `Зараз там: «${obj.topicLink.trim().slice(0, 80)}».`,
+      );
+    }
+    chatId ||= parsed.chatId;
+    topicId = parsed.topicId;
+  }
+  if ('topicId' in obj && obj.topicId !== null && obj.topicId !== '') {
+    const n = Number(obj.topicId);
+    if (!Number.isInteger(n) || n <= 0) throw new ConfigError('«telegram.topicId» має бути числом — номером теми в групі.');
+    topicId = n;
+  }
+
   // Порожній блок — Telegram ще не налаштовано (зручно тримати заготовку в файлі).
   if (!botToken && !chatId) return null;
   if (!/^\d+:[\w-]{30,}$/.test(botToken)) {
     throw new ConfigError('«telegram.botToken» має бути токеном від @BotFather, наприклад "123456789:AAH…".');
   }
   if (!/^(@\w{4,}|-?\d+)$/.test(chatId)) {
-    throw new ConfigError('«telegram.chatId» має бути назвою каналу "@назва_каналу" або числовим ID "-100…".');
+    throw new ConfigError(
+      '«telegram.chatId» має бути назвою "@назва" або числовим ID "-100…" (або задайте "topicLink" — посилання на тему).',
+    );
   }
-  return { botToken, chatId };
+  return { botToken, chatId, topicId };
 }
 
 function parseRule(r: unknown, n: number, types: string[], warnings: string[]): ClassificationRule {

@@ -11,7 +11,7 @@
   "bodyFormat": "markdown",
   "alsoSavePdf": false,
   "checkPreviousYear": true,
-  "telegram": { "botToken": "", "chatId": "" },
+  "telegram": { "botToken": "", "chatId": "", "topicLink": "" },
   "topics": [
     { "name": "ОП і навчальні плани (К1–2)", "keywords": ["освітньої програми", "освітня програма", "навчальн план", "силабус", "вибірков", "акредитац"]},
     { "name": "Стейкхолдери й роботодавці (К1, К6, К8)", "keywords": ["роботодав", "стейкхолдер", "стейкголдер", "гостьов", "меморандум", "співпрац"]},

@@ -10,59 +10,98 @@ import {
   type AiSuggestion,
 } from '../../storage/ai';
 
-const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const TIMEOUT_MS = 45_000;
 
-function describe(status: number, message: string): string {
-  if (status === 400 && /api key/i.test(message)) return 'ключ недійсний';
-  if (status === 401 || status === 403) return 'ключ не має доступу до Gemini API';
-  if (status === 404) return 'модель не знайдено (перевірте назву моделі в налаштуваннях)';
-  if (status === 429) return 'вичерпано ліміт запитів';
-  if (status >= 500) return 'тимчасова помилка Google';
-  return `помилка ${status}: ${message}`;
+/** Помилка HTTP від Gemini: статус потрібен, щоб вирішити, чи пробувати інший спосіб запиту. */
+class GeminiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
-/** Текст відповіді: кроки model_output → content[].text (інші форми — про всяк випадок). */
+function describe(status: number, message: string): string {
+  const detail = message ? ` (${message.slice(0, 200)})` : '';
+  if (status === 400 && /api key/i.test(message)) return `ключ недійсний${detail}`;
+  if (status === 401 || status === 403) return `ключ не має доступу до Gemini API${detail}`;
+  if (status === 404) return `модель не знайдено — перевірте назву моделі в налаштуваннях${detail}`;
+  if (status === 429) return `вичерпано ліміт запитів${detail}`;
+  if (status >= 500) return `помилка на боці Google ${status}${detail}`;
+  return `помилка ${status}${detail}`;
+}
+
+/** Текст відповіді: Interactions API (steps → model_output) або generateContent (candidates → parts). */
 export function extractText(data: unknown): string {
   const d = data as {
     steps?: { type?: string; content?: { type?: string; text?: string }[] }[];
     output_text?: string;
     outputs?: { text?: string }[];
+    candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
   };
   const fromSteps = (d.steps ?? [])
     .filter((s) => s.type === 'model_output')
     .flatMap((s) => s.content ?? [])
     .map((c) => c.text ?? '')
     .join('');
-  return fromSteps || d.output_text || (d.outputs ?? []).map((o) => o.text ?? '').join('');
+  const fromCandidates = (d.candidates?.[0]?.content?.parts ?? [])
+    .filter((p) => !p.thought)
+    .map((p) => p.text ?? '')
+    .join('');
+  return fromSteps || d.output_text || (d.outputs ?? []).map((o) => o.text ?? '').join('') || fromCandidates;
 }
 
-async function callGemini(key: string, model: string, system: string, input: string, schema: unknown): Promise<string> {
+async function post(key: string, url: string, body: unknown): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   let res: Response;
   try {
-    res = await fetch(ENDPOINT, {
+    res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        model,
-        system_instruction: system,
-        input,
-        response_format: { type: 'text', mime_type: 'application/json', schema },
-      }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
-  } catch (err) {
-    throw new Error(controller.signal.aborted ? 'Gemini не відповів вчасно' : 'немає зв’язку з Gemini');
+  } catch {
+    throw new GeminiError(0, controller.signal.aborted ? 'Gemini не відповів вчасно' : 'немає зв’язку з Gemini');
   } finally {
     clearTimeout(timer);
   }
   const data = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
-  if (!res.ok) throw new Error(describe(res.status, data.error?.message ?? res.statusText));
+  if (!res.ok) throw new GeminiError(res.status, describe(res.status, data.error?.message ?? res.statusText));
   const text = extractText(data);
-  if (!text) throw new Error('Gemini повернув порожню відповідь');
+  if (!text) throw new GeminiError(200, 'Gemini повернув порожню відповідь');
   return text;
+}
+
+/**
+ * Спершу Interactions API (новий), а якщо він не прийняв запит (помилка, крім ключа й ліміту) —
+ * класичний generateContent: структуру JSON там задає інструкція, відповідь однаково перевіряється.
+ */
+async function callGemini(key: string, model: string, system: string, input: string, schema: unknown): Promise<string> {
+  try {
+    return await post(key, `${BASE}/interactions`, {
+      model,
+      system_instruction: system,
+      input,
+      response_format: { type: 'text', mime_type: 'application/json', schema },
+    });
+  } catch (err) {
+    const status = err instanceof GeminiError ? err.status : 0;
+    if (status === 401 || status === 403 || status === 429 || (status === 400 && /ключ/.test(String(err)))) throw err;
+    try {
+      return await post(key, `${BASE}/models/${encodeURIComponent(model)}:generateContent`, {
+        systemInstruction: { parts: [{ text: `${system}
+Схема відповіді (JSON Schema): ${JSON.stringify(schema)}` }] },
+        contents: [{ role: 'user', parts: [{ text: input }] }],
+        generationConfig: { responseMimeType: 'application/json' },
+      });
+    } catch (err2) {
+      throw new Error(`${err instanceof Error ? err.message : String(err)}; запасний запит: ${err2 instanceof Error ? err2.message : String(err2)}`);
+    }
+  }
 }
 
 export interface AiResult {

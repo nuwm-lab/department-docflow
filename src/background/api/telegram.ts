@@ -40,6 +40,8 @@ async function call<T>(tg: TelegramSettings, method: string, body: Record<string
 export async function sendTelegramMessage(tg: TelegramSettings, html: string): Promise<void> {
   await call(tg, 'sendMessage', {
     chat_id: tg.chatId,
+    // Тема групи («News»); без неї — у загальний чат групи чи в канал.
+    ...(tg.topicId ? { message_thread_id: tg.topicId } : {}),
     text: html,
     parse_mode: 'HTML',
     link_preview_options: { is_disabled: true },
