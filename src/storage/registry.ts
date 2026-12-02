@@ -13,6 +13,7 @@ export const COLUMNS = [
   'Короткий зміст',
   'Примітка',
   'Теми',
+  'Telegram',
   'Додатків',
   'Папка',
   'Зберіг',
@@ -25,11 +26,13 @@ export const COLUMNS = [
 export const HIDDEN_COLUMNS: readonly string[] = ['Message-ID', 'MD5 вкладень'];
 
 /** Ширина колонок у пікселях (у порядку COLUMNS). */
-export const COLUMN_WIDTHS = [45, 120, 130, 110, 110, 200, 360, 180, 180, 75, 300, 200, 150, 200, 200];
+export const COLUMN_WIDTHS = [45, 120, 130, 110, 110, 200, 360, 180, 180, 300, 75, 300, 200, 150, 200, 200];
 
-/** Колонка тем і та, після якої її вставляти в реєстри, створені до її появи. */
-export const TOPICS_COLUMN = 'Теми';
-export const TOPICS_AFTER = 'Примітка';
+/** Колонки, яких немає в реєстрах, створених раніше: [назва, після якої колонки вставити]. */
+export const ADDED_COLUMNS: readonly [string, string][] = [
+  ['Теми', 'Примітка'],
+  ['Telegram', 'Теми'],
+];
 
 export interface RegistryEntry {
   /** РРРР-ММ-ДД. */
@@ -43,6 +46,8 @@ export interface RegistryEntry {
   note: string;
   /** Теми з _config.json («Стажування», «Олімпіади»). */
   topics: string[];
+  /** Текст, надісланий у Telegram-канал (порожньо — не надсилали). */
+  telegram: string;
   attachmentCount: number;
   folderUrl: string;
   folderName: string;
@@ -80,6 +85,7 @@ export function buildRow(e: RegistryEntry, header: readonly string[] = COLUMNS):
     'Короткий зміст': asText(e.summary),
     'Примітка': asText(e.note),
     'Теми': asText(e.topics.join('; ')),
+    'Telegram': asText(e.telegram),
     'Додатків': e.attachmentCount,
     'Папка': e.folderUrl,
     'Зберіг': asText(e.savedBy),

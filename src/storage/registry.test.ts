@@ -10,6 +10,7 @@ const entry: RegistryEntry = {
   summary: '=Про "щось"',
   note: '',
   topics: ['Стажування', 'Олімпіади'],
+  telegram: 'До 20 грудня подати заявки.',
   attachmentCount: 2,
   folderUrl: 'https://drive.google.com/drive/folders/abc',
   folderName: '2026-11-11_Наказ_№1-09-12_"Про"',

@@ -13,6 +13,9 @@ import { addLog } from '../shared/log';
 import { saveDocument } from './save';
 import { checkAccess, getSaveLocation, loadWorkspace, WorkspaceError } from './workspace';
 import { sendTelegramMessage } from './api/telegram';
+import { suggestWithGemini, testGeminiKeys } from './api/gemini';
+import { getAiSettings } from '../shared/storage';
+import { DEFAULT_GEMINI_MODEL } from '../storage/ai';
 import { getSettings } from '../shared/storage';
 import { prepareDocument } from './prepare';
 import { AuthError, getToken, resolveAccount, signOut } from './auth';
@@ -82,6 +85,14 @@ async function handle(req: BackgroundRequest): Promise<unknown> {
       return (await getSaveLocation(req.email)) satisfies SaveLocation;
     case 'CHECK_ACCESS':
       return (await checkAccess(req.email)) satisfies AccessReport;
+    case 'AI_SUGGEST': {
+      const ai = await getAiSettings();
+      return suggestWithGemini(ai.geminiKeys, ai.geminiModel || DEFAULT_GEMINI_MODEL, req.input);
+    }
+    case 'AI_TEST': {
+      const ai = await getAiSettings();
+      return testGeminiKeys(ai.geminiKeys, ai.geminiModel || DEFAULT_GEMINI_MODEL);
+    }
     case 'SEND_TELEGRAM': {
       const { config } = await loadWorkspace(req.email);
       if (!config.telegram) throw new WorkspaceError('У _config.json немає налаштувань «telegram».');

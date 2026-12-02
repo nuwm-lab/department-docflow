@@ -9,6 +9,7 @@
   --warn-bg: #fef7e0;
   --ok: #188038;
   --error: #c5221f;
+  --error-bg: #fce8e6;
   color-scheme: light dark;
 }
 
@@ -23,6 +24,7 @@
     --warn-bg: #3a3320;
     --ok: #81c995;
     --error: #f28b82;
+    --error-bg: #3c1f1e;
   }
 }
 

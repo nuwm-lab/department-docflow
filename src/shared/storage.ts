@@ -18,6 +18,27 @@ export async function saveSettings(patch: Partial<UserSettings>): Promise<void> 
   await chrome.storage.sync.set(patch);
 }
 
+/** Підказки ШІ (Gemini). Лише на цьому комп’ютері (chrome.storage.local): ключі не синхронізуються. */
+export type AiSettings = {
+  /** Ключі Gemini API — пробуються по черзі. */
+  geminiKeys: string[];
+  /** Порожньо — модель за замовчуванням. */
+  geminiModel: string;
+  /** Аналізувати документ одразу при відкритті вікна (інакше — кнопкою). */
+  aiAuto: boolean;
+};
+
+const AI_DEFAULTS: AiSettings = { geminiKeys: [], geminiModel: '', aiAuto: true };
+
+export async function getAiSettings(): Promise<AiSettings> {
+  const { ai } = await chrome.storage.local.get('ai');
+  return { ...AI_DEFAULTS, ...((ai as Partial<AiSettings> | undefined) ?? {}) };
+}
+
+export async function saveAiSettings(settings: AiSettings): Promise<void> {
+  await chrome.storage.local.set({ ai: settings });
+}
+
 /**
  * Пошта, під якою востаннє успішно входили (для сторінки налаштувань, де немає вкладки Gmail).
  * Локально на цьому комп’ютері (chrome.storage.local).

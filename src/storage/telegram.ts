@@ -37,10 +37,17 @@ export interface TelegramNotice {
   attachmentCount: number;
   /** Адреса веб-сторінки, з якої збережено оголошення. */
   sourceUrl?: string;
+  /** Власний текст повідомлення (з форми / від ШІ) замість початку тексту документа. */
+  body?: string;
+}
+
+/** Основний текст повідомлення без розмітки: власний (з форми / від ШІ) або початок документа. Для реєстру. */
+export function telegramBody({ text, body }: Pick<TelegramNotice, 'text' | 'body'>): string {
+  return excerpt(body?.trim() || text, body?.trim() ? 1500 : EXCERPT_LENGTH);
 }
 
 /** Текст повідомлення (parse_mode HTML). */
-export function buildTelegramMessage({ fields, text, folderUrl, attachmentCount, sourceUrl }: TelegramNotice): string {
+export function buildTelegramMessage({ fields, text, folderUrl, attachmentCount, sourceUrl, body: custom }: TelegramNotice): string {
   const head = [fields.type, fields.number && `№ ${fields.number}`, fields.documentDate && `від ${uaDate(fields.documentDate)}`]
     .filter(Boolean)
     .join(' ');
@@ -50,7 +57,6 @@ export function buildTelegramMessage({ fields, text, folderUrl, attachmentCount,
 
   const tail = [
     '',
-    ...(fields.note ? [`Примітка: ${escapeHtml(fields.note)}`] : []),
     ...(sourceUrl ? [`🔗 <a href="${escapeHtml(sourceUrl)}">Сторінка оголошення</a>`] : []),
     ...(folderUrl
       ? [
@@ -61,7 +67,8 @@ export function buildTelegramMessage({ fields, text, folderUrl, attachmentCount,
   ].join('\n');
 
   const fixed = lines.join('\n').length + tail.length + 4;
-  const body = excerpt(text, Math.min(EXCERPT_LENGTH, TELEGRAM_LIMIT - fixed - 200));
+  const limit = Math.min(custom?.trim() ? 1500 : EXCERPT_LENGTH, TELEGRAM_LIMIT - fixed - 200);
+  const body = excerpt(custom?.trim() || text, limit);
   // Текст, що лише повторює короткий зміст, не дублюємо.
   if (body && body !== fields.summary) lines.push('', escapeHtml(body));
   return lines.join('\n') + '\n' + tail;

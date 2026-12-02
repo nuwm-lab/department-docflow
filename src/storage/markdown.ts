@@ -2,7 +2,7 @@
 // Працює там, де є DOM (popup); у тестах Turndown використовує вбудований парсер.
 import TurndownService from 'turndown';
 import { formatAddress } from '../sources/gmail/parse';
-import type { SourceDocument } from '../sources/types';
+import type { SourceDocument, WorkflowStep } from '../sources/types';
 
 /** Таблиця з даними (а не верстка листа): без вкладених таблиць, ≥2 рядки і ≥2 колонки. */
 function isDataTable(table: HTMLTableElement): boolean {
@@ -82,6 +82,38 @@ const formatDateTime = (iso: string) =>
 const esc = (s: string) =>
   s.replace(/([\\`*[\]])/g, '\\$1').replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_');
 
+const dt = (s: string) => {
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})/);
+  return m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}` : s;
+};
+
+/** Скільки людей у етапі показувати списком; більше — таблицею (ознайомлення буває на сотню людей). */
+const LIST_LIMIT = 8;
+
+/** Розділ «Проходження документа»: хто погодив, підписав, ознайомився. */
+export function workflowMarkdown(steps: WorkflowStep[], savedAt: string): string {
+  if (!steps.length) return '';
+  const out = [`## Проходження документа`, '', `_Стан в iDoc на ${formatDateTime(savedAt)}._`];
+  for (const step of steps) {
+    const done = step.people.filter((p) => p.done).length;
+    const total = step.people.length;
+    out.push('', `### ${esc(step.title)}${total > 1 ? ` — ${step.doneLabel.toLowerCase()} ${done} з ${total}` : ''}`, '');
+    if (total <= LIST_LIMIT) {
+      for (const p of step.people) {
+        const who = [esc(p.name), p.position ? esc(p.position) : ''].filter(Boolean).join(', ');
+        out.push(`- ${p.done ? '✓' : '○'} ${who} — ${p.done ? `${step.doneLabel.toLowerCase()} ${dt(p.at)}`.trim() : 'ще ні'}`);
+      }
+    } else {
+      out.push(`| ПІБ | Посада | ${step.doneLabel} |`, '| --- | --- | --- |');
+      for (const p of step.people) {
+        const cell = (s: string) => esc(s).replace(/\|/g, '\\|');
+        out.push(`| ${cell(p.name)} | ${cell(p.position)} | ${p.done ? dt(p.at) || '✓' : '—'} |`);
+      }
+    }
+  }
+  return out.join('\n');
+}
+
 /** Документ iDoc: реквізити з полів документа, посилання на iDoc, тексти розділами. */
 function buildIdocMarkdown(doc: SourceDocument, attachmentNames: string[], note: string): string {
   const meta = [
@@ -95,7 +127,10 @@ function buildIdocMarkdown(doc: SourceDocument, attachmentNames: string[], note:
 
   const body = doc.html ? htmlToMarkdown(doc.html) : '';
   const title = esc(doc.subject || doc.known?.kind || '(без назви)');
-  return [`# ${title}`, '', ...meta, '', '---', '', body || '_(текст документа — в Оригінал.pdf)_', ''].join('\n');
+  const flow = workflowMarkdown(doc.workflow ?? [], doc.savedAt ?? new Date().toISOString());
+  return [`# ${title}`, '', ...meta, '', '---', '', body || '_(текст документа — в Оригінал.pdf)_', '', ...(flow ? [flow, ''] : [])].join(
+    '\n',
+  );
 }
 
 /** Веб-сторінка: сайт, адреса, дата публікації, текст сторінки. */

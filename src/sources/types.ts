@@ -49,6 +49,24 @@ export interface MetaField {
   value: string;
 }
 
+/** Учасник етапу документа iDoc (погодив, підписав, ознайомився). */
+export interface WorkflowPerson {
+  name: string;
+  position: string;
+  /** Дію виконано (підписано, ознайомлено). */
+  done: boolean;
+  /** «2026-11-10 13:54» (київський час, як в iDoc) або порожньо. */
+  at: string;
+}
+
+/** Етап проходження документа: «Погодження», «Підписання», «Ознайомлення». */
+export interface WorkflowStep {
+  title: string;
+  /** «Погоджено», «Підписано», «Ознайомлено». */
+  doneLabel: string;
+  people: WorkflowPerson[];
+}
+
 export interface SourceDocument {
   source: SourceKind;
   /** ID у джерелі (Gmail API message id; у iDoc — sID_Order, «70-481697351»). */
@@ -75,6 +93,10 @@ export interface SourceDocument {
   known?: KnownRequisites;
   /** Поля документа для .md (iDoc). */
   meta?: MetaField[];
+  /** Коли сформовано знімок етапів (для тестів; за замовчуванням — зараз). */
+  savedAt?: string;
+  /** Хто створив, погодив, підписав, ознайомився (iDoc) — стан на момент збереження. */
+  workflow?: WorkflowStep[];
 }
 
 /** Лист ланцюжка — для вибору, якщо в ланцюжку кілька листів. */

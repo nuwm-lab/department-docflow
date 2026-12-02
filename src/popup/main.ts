@@ -13,11 +13,13 @@ import {
   type SaveProgress,
   type SaveRequest,
   type SaveResult,
+  type AiSuggestResult,
   type SaveFields,
   type TelegramOutcome,
 } from '../shared/messages';
 import { buildTelegramMessage } from '../storage/telegram';
-import { getLastEmail, getSettings } from '../shared/storage';
+import { getAiSettings, getLastEmail, getSettings } from '../shared/storage';
+import type { AiInput } from '../storage/ai';
 import { IDOC_ORIGIN, orderFromUrl } from '../sources/idoc/parse';
 import { buildLetterMarkdown, markdownFileName } from '../storage/markdown';
 import { buildFolderName, localIsoDate } from '../storage/naming';
@@ -48,6 +50,11 @@ const f = {
   mdPreview: $<HTMLDetailsElement>('md-preview'),
   mdTitle: $<HTMLElement>('md-title'),
   mdText: $<HTMLPreElement>('md-text'),
+  aiRow: $<HTMLDivElement>('ai-row'),
+  aiBtn: $<HTMLButtonElement>('ai-btn'),
+  aiStatus: $<HTMLSpanElement>('ai-status'),
+  tgRow: $<HTMLLabelElement>('tg-row'),
+  tg: $<HTMLTextAreaElement>('f-tg'),
   topicsBox: $<HTMLFieldSetElement>('topics-box'),
   topicsList: $<HTMLUListElement>('topics-list'),
 };
@@ -91,6 +98,17 @@ function setStatus(text: string, kind: 'hint' | 'ok' | 'error' = 'hint') {
   statusEl.hidden = !text;
 }
 
+/** Вкладку відкрили до встановлення чи оновлення розширення: червона плашка й кнопка «Оновити вкладку». */
+function askReload(tabId: number, name: string) {
+  setStatus(`⚠ Оновіть вкладку ${name} (F5) — розширення її ще не бачить.`, 'error');
+  const btn = $<HTMLButtonElement>('reload-btn');
+  btn.hidden = false;
+  btn.onclick = async () => {
+    await chrome.tabs.reload(tabId);
+    window.close();
+  };
+}
+
 const formatSize = (bytes: number) =>
   bytes >= 1024 * 1024
     ? `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`
@@ -106,7 +124,7 @@ type OpenedTab =
   | { kind: 'idoc'; tabId: number; order: string | null }
   | { kind: 'web'; tabId: number; url: string }
   | { kind: 'other' }
-  | { kind: 'no-script' };
+  | { kind: 'no-script'; tabId: number };
 
 async function getOpenedTab(): Promise<OpenedTab> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -122,7 +140,7 @@ async function getOpenedTab(): Promise<OpenedTab> {
     return { kind: 'gmail', info: (await chrome.tabs.sendMessage(tab.id, req)) as OpenedMessageInfo };
   } catch {
     // Вкладку відкрили до встановлення розширення — content script ще не підключився.
-    return { kind: 'no-script' };
+    return { kind: 'no-script', tabId: tab.id };
   }
 }
 
@@ -264,6 +282,10 @@ function renderForm(email: string, p: PreparedDocument) {
   );
   f.attEmpty.hidden = doc.attachments.length > 0;
   renderTopics(p, draft.summary);
+  f.tgRow.hidden = !config.telegram;
+  f.tg.value = '';
+  for (const el of [f.type, f.summary, f.tg]) delete el.dataset.touched;
+  void setupAi(p);
   f.mdTitle.textContent = `${markdownFileName(doc)} — попередній перегляд`;
 
   updateFolderName();
@@ -291,6 +313,58 @@ function renderTopics(p: PreparedDocument, summary: string) {
       return li;
     }),
   );
+}
+
+// ---------- Підказки ШІ (Gemini) ----------
+
+/** Поля, які користувач уже змінив, ШІ не перезаписує. */
+for (const el of [f.type, f.summary, f.tg]) {
+  el.addEventListener('input', () => (el.dataset.touched = '1'));
+  el.addEventListener('change', () => (el.dataset.touched = '1'));
+}
+
+async function setupAi(p: PreparedDocument) {
+  const ai = await getAiSettings();
+  f.aiRow.hidden = ai.geminiKeys.length === 0;
+  f.aiStatus.textContent = '';
+  if (f.aiRow.hidden) return;
+  f.aiBtn.onclick = () => runAi(p);
+  f.aiBtn.hidden = ai.aiAuto;
+  if (ai.aiAuto) await runAi(p);
+}
+
+async function runAi(p: PreparedDocument) {
+  const input: AiInput = {
+    subject: p.doc.subject,
+    from: f.from.value.trim(),
+    text: plainText(p.doc),
+    attachmentNames: p.doc.attachments.filter((a) => !a.inline).map((a) => a.filename),
+    documentTypes: p.config.documentTypes,
+    topics: p.config.topics,
+    wantTelegram: Boolean(p.config.telegram),
+  };
+  f.aiBtn.disabled = true;
+  f.aiStatus.textContent = '✨ ШІ аналізує документ…';
+  const res = await callBackground<AiSuggestResult>({ type: 'AI_SUGGEST', input });
+  f.aiBtn.disabled = false;
+  if (prepared !== p) return; // за цей час відкрили інший лист
+  if (!res.ok) {
+    f.aiStatus.textContent = `ШІ недоступний: ${res.error} Працюють ключові слова.`;
+    f.aiBtn.hidden = false;
+    f.aiBtn.textContent = '✨ Спробувати ще раз';
+    return;
+  }
+  const s = res.data.suggestion;
+  if (s.type && !f.type.dataset.touched) f.type.value = s.type;
+  if (s.summary && !f.summary.dataset.touched) f.summary.value = s.summary;
+  if (s.telegram && !f.tg.dataset.touched) f.tg.value = s.telegram;
+  const chosen = new Set(s.topics);
+  for (const cb of f.topicsList.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
+    cb.checked = chosen.has(cb.dataset.topic ?? '');
+  }
+  f.aiStatus.textContent = '✨ Заповнено ШІ — перевірте перед збереженням.';
+  f.aiBtn.hidden = true;
+  updateFolderName();
 }
 
 const selectedTopics = () =>
@@ -330,6 +404,7 @@ async function sendExistingToTelegram(d: DuplicateInfo) {
     fields: readFields(),
     text: plainText(prepared.doc),
     sourceUrl: prepared.doc.source === 'web' ? prepared.doc.url : undefined,
+    body: f.tg.value.trim(),
     folderUrl: d.folderUrl,
     attachmentCount: selectedAttachmentNames().length,
   });
@@ -415,6 +490,7 @@ function buildRequest(notifyTelegram: boolean): SaveRequest | null {
     confirmDuplicate: !dup.box.hidden && dup.confirm.checked,
     notifyTelegram,
     topics: selectedTopics(),
+    telegramText: f.tg.value.trim(),
   };
 }
 
@@ -535,7 +611,7 @@ async function init() {
 
   const opened = await getOpenedTab();
   if (opened.kind === 'idoc') return initIdoc(opened.tabId, opened.order);
-  if (opened.kind === 'no-script') return setStatus('Оновіть вкладку Gmail (F5), щоб розширення її побачило');
+  if (opened.kind === 'no-script') return askReload(opened.tabId, 'Gmail');
   if (opened.kind === 'web') return initWeb(opened.tabId, opened.url);
   if (opened.kind === 'other' || !opened.info.selectedId) {
     return setStatus('Відкрийте лист у Gmail, документ в iDoc або сторінку з оголошенням');
@@ -552,7 +628,7 @@ async function init() {
  */
 async function initIdoc(tabId: number, order: string | null) {
   if (!order) return setStatus('Відкрийте документ в iDoc (сам документ, а не список)');
-  if (!(await idocScriptReady(tabId))) return setStatus('Оновіть вкладку iDoc (F5), щоб розширення її побачило');
+  if (!(await idocScriptReady(tabId))) return askReload(tabId, 'iDoc');
   currentSource = { kind: 'idoc', tabId };
 
   const email = await getLastEmail();

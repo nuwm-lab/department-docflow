@@ -7,7 +7,7 @@
 //   GET /api/tasks/download/getProcessAttach?nID_Process=…&sID_Field=…&sID_StorageType=FileLink&sKey=…
 //       → вміст файлу: HTML текстових полів, JSON таблиць, додатки, PDF друкованої форми.
 // Поля документа — у aFieldVO; значення-файли записані як JSON-рядок «FileLink».
-import type { MetaField, SourceAttachment, SourceDocument } from '../types';
+import type { MetaField, SourceAttachment, SourceDocument, WorkflowStep } from '../types';
 
 export const IDOC_ORIGIN = 'https://idoc.nuwm.edu.ua';
 
@@ -37,6 +37,19 @@ interface IdocSubjectHuman {
   oOrganStructurePositionVO_Major?: { sName?: string; oOrganStructureVO?: { sName?: string } };
 }
 
+/** Учасник етапу: oSignVO.sID заповнено, якщо дію виконано. */
+interface IdocStepSubject {
+  oSignVO?: { sID?: string; sName?: string; sLogin?: string; sDateTime?: string } | null;
+}
+
+/** Етапи документа за типом: Create, Accept (погодження), Agree (підписання), Seen (ознайомлення)… */
+export interface IdocStepType {
+  sName?: string;
+  sName_Signed?: string;
+  nOrder?: number;
+  mDocumentStepSubjectsVO?: Record<string, { nOrder?: number; mDocumentStepSubjectVO?: Record<string, IdocStepSubject> }>;
+}
+
 export interface IdocDocumentData {
   /** Вид документа: «Наказ», «Службова записка», «Вхідний документ з "МОН"». */
   sName: string;
@@ -54,6 +67,7 @@ export interface IdocDocumentData {
   oPrintformVO_General?: { sName?: string; sID_FileLink?: string } | null;
   aFieldVO: IdocFieldVO[];
   mSubjectHumanVO?: Record<string, IdocSubjectHuman>;
+  mDocumentStepTypeSubjectTreeVO?: Record<string, IdocStepType>;
 }
 
 /** Що content script завантажує для відкритого документа. */
@@ -279,6 +293,47 @@ function documentDateOf(data: IdocDocumentData): string {
   return data.sDateTime_SignWrite_CompleteLast?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? '';
 }
 
+/** Етапи, які не цікаві для історії документа (права редагування, спостерігачі без дій). */
+const SKIP_STEP_TYPES = new Set(['Edit']);
+
+/** «2026-11-10 13:54:53.542» → «2026-11-10 13:54». */
+const shortDateTime = (s: string | undefined) => s?.match(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/)?.[0].replace('T', ' ') ?? '';
+
+/** Хто створив, погодив, підписав, ознайомився — у порядку етапів iDoc. */
+export function workflowOf(data: IdocDocumentData): WorkflowStep[] {
+  const people = data.mSubjectHumanVO ?? {};
+  const types = Object.entries(data.mDocumentStepTypeSubjectTreeVO ?? {})
+    .filter(([id]) => !SKIP_STEP_TYPES.has(id))
+    .sort(([, a], [, b]) => (a.nOrder ?? 0) - (b.nOrder ?? 0));
+  const steps: WorkflowStep[] = [];
+  for (const [id, type] of types) {
+    const stepGroups = Object.values(type.mDocumentStepSubjectsVO ?? {}).sort((a, b) => (a.nOrder ?? 0) - (b.nOrder ?? 0));
+    const list = stepGroups.flatMap((g) =>
+      Object.entries(g.mDocumentStepSubjectVO ?? {}).map(([login, s]) => {
+        const human = people[login];
+        const position = [
+          human?.oOrganStructurePositionVO_Major?.sName?.trim(),
+          human?.oOrganStructurePositionVO_Major?.oOrganStructureVO?.sName?.trim(),
+        ]
+          .filter(Boolean)
+          .join(', ');
+        const done = Boolean(s.oSignVO?.sID);
+        return {
+          name: human?.sName?.trim() || login.replace(/^nuwm_/, ''),
+          position,
+          done,
+          at: done ? shortDateTime(s.oSignVO?.sDateTime) : '',
+        };
+      }),
+    );
+    if (!list.length) continue;
+    // Хто вже виконав — першими, за часом; решта — за прізвищем.
+    list.sort((a, b) => Number(b.done) - Number(a.done) || a.at.localeCompare(b.at) || a.name.localeCompare(b.name, 'uk'));
+    steps.push({ title: type.sName?.trim() || id, doneLabel: type.sName_Signed?.trim() || 'Виконано', people: list });
+  }
+  return steps;
+}
+
 export function parseIdocDocument(raw: IdocRawDocument): SourceDocument {
   const { data, contents } = raw;
   const fields = [...data.aFieldVO].sort((a, b) => (a.nIndex ?? 0) - (b.nIndex ?? 0));
@@ -346,5 +401,6 @@ export function parseIdocDocument(raw: IdocRawDocument): SourceDocument {
       note: outgoing ? `Вих. ${outgoing}` : '',
     },
     meta,
+    workflow: workflowOf(data),
   };
 }

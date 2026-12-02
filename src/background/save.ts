@@ -16,7 +16,7 @@ import type { SourceDocument } from '../sources/types';
 import { previousAcademicYear } from '../storage/academicYear';
 import { markdownFileName } from '../storage/markdown';
 import { uniqueName, localIsoDate } from '../storage/naming';
-import { buildRow, columnLetter, findDuplicate, TOPICS_AFTER, TOPICS_COLUMN } from '../storage/registry';
+import { ADDED_COLUMNS, buildRow, columnLetter, findDuplicate } from '../storage/registry';
 import {
   createFolder,
   findChildren,
@@ -37,7 +37,7 @@ import {
 } from './api/sheets';
 import { sendTelegramMessage } from './api/telegram';
 import { uploadFile } from './api/upload';
-import { buildTelegramMessage } from '../storage/telegram';
+import { buildTelegramMessage, telegramBody, type TelegramNotice } from '../storage/telegram';
 import { plainText } from '../classify/draft';
 import { attachmentBytes, loadSourceDocument, originalFile, type FileToSave } from './source';
 import {
@@ -274,13 +274,27 @@ export async function saveDocument(req: SaveRequest): Promise<SaveResult> {
   const registry =
     (await findRegistry(email, yearFolder.id, ws.yearName)) ??
     (await createRegistry(email, yearFolder.id, registryName(ws.yearName, ws.config.incomingFolder)));
-  // Реєстр, створений до появи колонки «Теми», — додаємо її після «Примітка».
+  // Реєстр, створений до появи колонок «Теми» / «Telegram», — додаємо їх на свої місця.
   const header = await readHeader(email, registry.id);
-  if (header.length && !header.includes(TOPICS_COLUMN)) {
-    const at = header.includes(TOPICS_AFTER) ? header.indexOf(TOPICS_AFTER) + 1 : header.length;
-    await insertColumn(email, registry.id, at, TOPICS_COLUMN);
-    header.splice(at, 0, TOPICS_COLUMN);
+  for (const [name, after] of header.length ? ADDED_COLUMNS : []) {
+    if (header.includes(name)) continue;
+    const at = header.includes(after) ? header.indexOf(after) + 1 : header.length;
+    await insertColumn(email, registry.id, at, name);
+    header.splice(at, 0, name);
   }
+
+  // Повідомлення для Telegram готуємо до запису в реєстр, щоб зберегти саме той текст, що піде в канал.
+  const telegramNotice: TelegramNotice | null =
+    req.notifyTelegram && ws.config.telegram
+      ? {
+          fields: req.fields,
+          text: plainText(doc),
+          sourceUrl: doc.source === 'web' ? doc.url : undefined,
+          body: req.telegramText,
+          folderUrl: folderLink(folder.id),
+          attachmentCount: selected.length,
+        }
+      : null;
   const row = await appendRow(
     email,
     registry.id,
@@ -293,6 +307,7 @@ export async function saveDocument(req: SaveRequest): Promise<SaveResult> {
       summary: req.fields.summary,
       note: req.fields.note,
       topics: req.topics,
+      telegram: telegramNotice ? telegramBody(telegramNotice) : '',
       attachmentCount: selected.length,
       folderUrl: folderLink(folder.id),
       folderName: folder.name,
@@ -313,15 +328,9 @@ export async function saveDocument(req: SaveRequest): Promise<SaveResult> {
 
   // 6. Telegram — після реєстру; помилка тут не скасовує збереження.
   let telegram: TelegramOutcome | undefined;
-  if (req.notifyTelegram && ws.config.telegram) {
+  if (telegramNotice && ws.config.telegram) {
     progress(req, 'Надсилаю повідомлення в Telegram…');
-    const text = buildTelegramMessage({
-      fields: req.fields,
-      text: plainText(doc),
-      sourceUrl: doc.source === 'web' ? doc.url : undefined,
-      folderUrl: folderLink(folder.id),
-      attachmentCount: selected.length,
-    });
+    const text = buildTelegramMessage(telegramNotice);
     try {
       await sendTelegramMessage(ws.config.telegram, text);
       telegram = { sent: true };

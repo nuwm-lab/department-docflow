@@ -8,6 +8,7 @@ import {
   orderFromUrl,
   parseFileLink,
   parseIdocDocument,
+  workflowOf,
   type IdocDocumentData,
   type IdocRawDocument,
 } from './parse';
@@ -99,6 +100,55 @@ const raw: IdocRawDocument = {
     sTableFile: table,
   },
 };
+
+describe('workflowOf — хто погодив, підписав, ознайомився', () => {
+  const signed = (login: string, at: string, sID = 'sign', sName = 'Підписано') => ({ oSignVO: { sID, sName, sLogin: login, sDateTime: at } });
+  const data: IdocDocumentData = {
+    ...nakaz,
+    mSubjectHumanVO: {
+      ...nakaz.mSubjectHumanVO,
+      'nuwm_r.rector': { sName: 'Ректор Р. Р.', oOrganStructurePositionVO_Major: { sName: 'Ректор', oOrganStructureVO: { sName: 'Ректорат' } } },
+      'nuwm_t.one': { sName: 'Викладач Перший' },
+      'nuwm_t.two': { sName: 'Викладач Другий' },
+    },
+    mDocumentStepTypeSubjectTreeVO: {
+      Seen: {
+        sName: 'Ознайомлення', sName_Signed: 'Ознайомлено', nOrder: 12,
+        mDocumentStepSubjectsVO: {
+          step_seen: {
+            mDocumentStepSubjectVO: {
+              'nuwm_t.two': { oSignVO: { sLogin: 'nuwm_t.two' } },
+              'nuwm_t.one': signed('nuwm_t.one', '2026-11-12 12:56:21.792', 'seen', 'Ознайомлено'),
+            },
+          },
+        },
+      },
+      Edit: { sName: 'Редагування', nOrder: 2, mDocumentStepSubjectsVO: { step_edit: { mDocumentStepSubjectVO: { 'nuwm_a.b.author': { oSignVO: {} } } } } },
+      Create: { sName: 'Створення', sName_Signed: 'Створено', nOrder: 1, mDocumentStepSubjectsVO: { step_create: { mDocumentStepSubjectVO: { 'nuwm_a.b.author': signed('nuwm_a.b.author', '2026-11-10 11:25:00.349') } } } },
+      Agree: { sName: 'Підписання', sName_Signed: 'Підписано', nOrder: 9, mDocumentStepSubjectsVO: { step_agree: { mDocumentStepSubjectVO: { 'nuwm_r.rector': signed('nuwm_r.rector', '2026-11-11 10:16:39.530') } } } },
+      Watch: { sName: 'Контроль', nOrder: 10, mDocumentStepSubjectsVO: {} },
+    },
+  };
+
+  it('етапи за порядком, без редагування й порожніх; ПІБ і посада з довідника', () => {
+    const w = workflowOf(data);
+    expect(w.map((s) => s.title)).toEqual(['Створення', 'Підписання', 'Ознайомлення']);
+    expect(w[1].people).toEqual([{ name: 'Ректор Р. Р.', position: 'Ректор, Ректорат', done: true, at: '2026-11-11 10:16' }]);
+  });
+
+  it('ознайомлення: хто ознайомився — першими, решта — «ще ні»', () => {
+    const seen = workflowOf(data)[2];
+    expect(seen.doneLabel).toBe('Ознайомлено');
+    expect(seen.people.map((p) => [p.name, p.done, p.at])).toEqual([
+      ['Викладач Перший', true, '2026-11-12 12:56'],
+      ['Викладач Другий', false, ''],
+    ]);
+  });
+
+  it('без даних про етапи — порожньо', () => {
+    expect(workflowOf(nakaz)).toEqual([]);
+  });
+});
 
 describe('parseFileLink', () => {
   it('розбирає JSON-рядок FileLink', () => {

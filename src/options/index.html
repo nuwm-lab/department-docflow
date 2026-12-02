@@ -47,6 +47,27 @@
       </section>
 
       <section>
+        <h2>Підказки ШІ (Gemini) — необов’язково</h2>
+        <p class="muted small">
+          Gemini читає документ і пропонує тип, теми, короткий зміст і текст для Telegram — усе можна
+          виправити перед збереженням. Без ключа працюють ключові слова. Ключ створюється в
+          <a href="https://aistudio.google.com/apikey" target="_blank">Google AI Studio</a>.
+          Ключі зберігаються лише на цьому комп’ютері. Текст документів надсилається в Google.
+        </p>
+        <label for="ai-keys">Ключі Gemini API — по одному в рядку; якщо перший не спрацює, буде використано наступний</label>
+        <textarea id="ai-keys" rows="3" autocomplete="off" spellcheck="false" placeholder="AIza…"></textarea>
+        <label for="ai-model">Модель</label>
+        <input id="ai-model" type="text" autocomplete="off" />
+        <label class="check"><input id="ai-auto" type="checkbox" /> Аналізувати документ одразу при відкритті вікна</label>
+        <div class="row">
+          <button id="ai-save" type="button">Зберегти</button>
+          <button id="ai-test" type="button" class="secondary">Перевірити ключі</button>
+          <span id="ai-status" role="status"></span>
+        </div>
+        <ul id="ai-report" class="report" hidden></ul>
+      </section>
+
+      <section>
         <h2>Журнал операцій</h2>
         <p class="muted small">Останні 50 збережень на цьому комп’ютері — для діагностики.</p>
         <ul id="log" class="report"></ul>

@@ -1,7 +1,8 @@
 // Сторінка налаштувань: коренева папка «Вхідна документація» і «Перевірити доступ».
-import { callBackground, type AccessReport, type AuthStatus } from '../shared/messages';
+import { callBackground, type AccessReport, type AiKeyCheck, type AuthStatus } from '../shared/messages';
+import { DEFAULT_GEMINI_MODEL, parseKeyList } from '../storage/ai';
 import { clearLog, readLog, type LogEntry } from '../shared/log';
-import { getLastEmail, getSettings, parseFolderId, saveSettings } from '../shared/storage';
+import { getAiSettings, getLastEmail, getSettings, parseFolderId, saveAiSettings, saveSettings } from '../shared/storage';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -128,7 +129,71 @@ async function renderLog() {
   $<HTMLButtonElement>('log-clear').hidden = log.length === 0;
 }
 
+// ---------- ШІ (Gemini) ----------
+
+async function initAi() {
+  const keysEl = $<HTMLTextAreaElement>('ai-keys');
+  const modelEl = $<HTMLInputElement>('ai-model');
+  const autoEl = $<HTMLInputElement>('ai-auto');
+  const status = $<HTMLSpanElement>('ai-status');
+  const report = $<HTMLUListElement>('ai-report');
+  const testBtn = $<HTMLButtonElement>('ai-test');
+
+  const ai = await getAiSettings();
+  keysEl.value = ai.geminiKeys.join('\n');
+  modelEl.placeholder = DEFAULT_GEMINI_MODEL;
+  modelEl.value = ai.geminiModel;
+  autoEl.checked = ai.aiAuto;
+
+  const save = async () => {
+    const keys = parseKeyList(keysEl.value);
+    await saveAiSettings({ geminiKeys: keys, geminiModel: modelEl.value.trim(), aiAuto: autoEl.checked });
+    keysEl.value = keys.join('\n');
+    return keys;
+  };
+
+  $<HTMLButtonElement>('ai-save').addEventListener('click', async () => {
+    const keys = await save();
+    status.className = 'ok';
+    status.textContent = keys.length ? `Збережено (ключів: ${keys.length})` : 'Збережено — ШІ вимкнено';
+  });
+
+  testBtn.addEventListener('click', async () => {
+    const keys = await save();
+    report.replaceChildren();
+    if (!keys.length) {
+      status.className = 'error';
+      status.textContent = 'Додайте хоча б один ключ';
+      return;
+    }
+    testBtn.disabled = true;
+    status.className = '';
+    status.textContent = 'Перевіряю…';
+    const res = await callBackground<AiKeyCheck[]>({ type: 'AI_TEST' });
+    testBtn.disabled = false;
+    status.textContent = '';
+    if (!res.ok) {
+      status.className = 'error';
+      status.textContent = res.error;
+      return;
+    }
+    report.replaceChildren(
+      ...res.data.map((c, i) => {
+        const li = Object.assign(document.createElement('li'), { className: c.ok ? 'ok' : 'error' });
+        li.append(
+          Object.assign(document.createElement('span'), { className: 'icon', textContent: c.ok ? ICONS.ok : ICONS.error }),
+          Object.assign(document.createElement('span'), { className: 'label', textContent: `${i + 1}. ${c.key}` }),
+          Object.assign(document.createElement('span'), { className: 'detail', textContent: c.detail }),
+        );
+        return li;
+      }),
+    );
+    report.hidden = false;
+  });
+}
+
 async function init() {
+  await initAi();
   await renderLog();
   $<HTMLButtonElement>('log-clear').addEventListener('click', async () => {
     await clearLog();

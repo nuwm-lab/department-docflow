@@ -34,7 +34,9 @@ describe('buildTelegramMessage', () => {
       attachmentCount: 2,
     });
     expect(msg).toContain('<b>Наказ № 15-к від 11.11.2026</b>');
-    expect(msg).toContain('Примітка: до відома');
+    // Примітка (напр. «Вих. 27.11.2026 № 38-602/1166») — для реєстру, не для каналу.
+    expect(msg).not.toContain('Примітка');
+    expect(msg).not.toContain('до відома');
     expect(msg).toContain('(додатків: 2)');
   });
 });

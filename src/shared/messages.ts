@@ -2,6 +2,7 @@
 import type { IdocRawDocument } from '../sources/idoc/parse';
 import type { SourceDocument, ThreadMessage } from '../sources/types';
 import type { DocflowConfig } from '../storage/config';
+import type { AiInput, AiSuggestion } from '../storage/ai';
 
 /** Лист, знайдений у відкритому ланцюжку Gmail. */
 export interface OpenedMessage {
@@ -76,6 +77,20 @@ export interface SaveRequest {
   notifyTelegram: boolean;
   /** Теми для колонки «Теми» реєстру. */
   topics: string[];
+  /** Текст повідомлення для Telegram з форми (порожньо — початок тексту документа). */
+  telegramText: string;
+}
+
+/** Підказки ШІ для вікна збереження; usedKey — замаскований ключ, що спрацював. */
+export interface AiSuggestResult {
+  suggestion: AiSuggestion;
+  usedKey: string;
+}
+
+export interface AiKeyCheck {
+  key: string;
+  ok: boolean;
+  detail: string;
 }
 
 /** Результат повідомлення в Telegram; text — готове повідомлення для повторної спроби. */
@@ -150,7 +165,11 @@ export type BackgroundRequest =
   | { type: 'GET_SAVE_LOCATION'; email: string }
   | { type: 'CHECK_ACCESS'; email: string }
   /** Повторно надіслати повідомлення в Telegram (налаштування — з _config.json). */
-  | { type: 'SEND_TELEGRAM'; email: string; text: string };
+  | { type: 'SEND_TELEGRAM'; email: string; text: string }
+  /** Підказки Gemini для документа. Відповідь — AiSuggestResult. */
+  | { type: 'AI_SUGGEST'; input: AiInput }
+  /** Перевірити ключі Gemini з налаштувань. Відповідь — AiKeyCheck[]. */
+  | { type: 'AI_TEST' };
 
 /** Уніфікована відповідь service worker. */
 export type Result<T> =

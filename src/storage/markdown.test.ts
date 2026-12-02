@@ -108,5 +108,38 @@ describe('buildLetterMarkdown — документ iDoc', () => {
     expect(md).toContain('## НАКАЗУЮ');
     expect(md).toMatch(/1\.\s+Забезпечити/);
     expect(md).not.toContain('Кому');
+    expect(md).not.toContain('Проходження документа');
+  });
+
+  it('проходження: короткі етапи списком, довгі — таблицею', () => {
+    const people = Array.from({ length: 10 }, (_, i) => ({
+      name: `Викладач ${i + 1}`,
+      position: 'Доцент',
+      done: i < 7,
+      at: i < 7 ? '2026-11-12 12:56' : '',
+    }));
+    const md = buildLetterMarkdown(
+      {
+        ...doc,
+        savedAt: '2026-12-02T10:00:00.000Z',
+        workflow: [
+          { title: 'Підписання', doneLabel: 'Підписано', people: [{ name: 'Ректор Р. Р.', position: 'Ректор', done: true, at: '2026-11-11 10:16' }] },
+          { title: 'Погодження', doneLabel: 'Погоджено', people: [
+            { name: 'Проректор', position: '', done: true, at: '2026-11-10 13:54' },
+            { name: 'Юрист', position: 'Юридичний відділ', done: false, at: '' },
+          ] },
+          { title: 'Ознайомлення', doneLabel: 'Ознайомлено', people },
+        ],
+      },
+      [],
+      '',
+    );
+    expect(md).toContain('## Проходження документа');
+    expect(md).toContain('### Підписання\n\n- ✓ Ректор Р. Р., Ректор — підписано 11.11.2026 10:16');
+    expect(md).toContain('### Погодження — погоджено 1 з 2');
+    expect(md).toContain('- ○ Юрист, Юридичний відділ — ще ні');
+    expect(md).toContain('### Ознайомлення — ознайомлено 7 з 10');
+    expect(md).toContain('| Викладач 1 | Доцент | 12.11.2026 12:56 |');
+    expect(md).toContain('| Викладач 10 | Доцент | — |');
   });
 });

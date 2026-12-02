@@ -25,6 +25,7 @@
       <p id="status" class="hint">Перевіряю відкриту вкладку…</p>
 
       <button id="sign-in-btn" type="button" hidden>Увійти в Google</button>
+      <button id="reload-btn" type="button" hidden>⟳ Оновити вкладку</button>
 
       <div id="dup-box" class="box warn-box" hidden>
         <p id="dup-text"></p>
@@ -99,6 +100,16 @@
           <ul id="att-list"></ul>
           <p id="att-empty" class="muted" hidden>Вкладень немає</p>
         </fieldset>
+
+        <div id="ai-row" class="ai-row" hidden>
+          <button id="ai-btn" type="button" class="secondary">✨ Заповнити за допомогою ШІ</button>
+          <span id="ai-status" class="muted small"></span>
+        </div>
+
+        <label class="field" id="tg-row" hidden>
+          <span>Текст для Telegram (порожньо — початок тексту документа)</span>
+          <textarea id="f-tg" rows="3"></textarea>
+        </label>
 
         <fieldset class="topics" id="topics-box" hidden>
           <legend>Теми (колонка «Теми» в реєстрі)</legend>
